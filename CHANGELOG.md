@@ -36,6 +36,7 @@
 - Tightened the `/tg` progress buffering logic so an `agent_message` is only forwarded as progress after a later distinct `agent_message` arrives, which avoids treating the final answer itself as a progress update.
 - Added a dedicated Codex quota-exhaustion error mapping so WeChat now receives a clear `usage_limit_reached` message with reset time, remaining wait duration, and any local quota snapshot that can be recovered from the active thread.
 - Prefixed every intermediate process message forwarded to WeChat with `🧠` so it is visually distinct from the final answer.
+- Added a 30-second idle heartbeat during Codex execution so WeChat receives `🧠仍在处理中...` whenever no real progress event has arrived for 30 seconds.
 
 ### Verification
 - `npm run build`
@@ -54,6 +55,7 @@
 - Fake-Codex quota test that exits with `usage_limit_reached`, proving the bridge now returns reset time, wait duration, and quota snapshot details instead of a generic `code 1`
 - Regression check that intermediate process messages now begin with `🧠` while final answers remain unchanged
 - Fake-Codex smoke test confirming the `🧠` prefix appears on reasoning summaries, command start/completion, and intermediate progress messages only
+- Delayed fake-Codex smoke test confirming a `🧠仍在处理中...` heartbeat is emitted after 30 seconds of silence and stops once the final reply arrives
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

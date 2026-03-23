@@ -25,6 +25,7 @@ var LONG_POLL_TIMEOUT_MS = 35000;
 var MAX_CONSECUTIVE_FAILURES = 3;
 var BACKOFF_DELAY_MS = 30000;
 var RETRY_DELAY_MS = 2000;
+var IDLE_PROGRESS_HEARTBEAT_MS = 30000;
 function log(msg) {
   process.stderr.write(`[${APP_NAME}] ${msg}
 `);
@@ -994,6 +995,9 @@ function formatCommandCompleted(item) {
   return lines.join(`
 `);
 }
+function formatIdleHeartbeat() {
+  return "\uD83E\uDDE0\u4ECD\u5728\u5904\u7406\u4E2D...";
+}
 async function runRawCodexCommand(params) {
   let parsedArgs;
   try {
@@ -1232,6 +1236,23 @@ async function runCodexPrompt(params) {
     let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set;
     let pendingAgentProgressMessage;
+    let idleHeartbeatTimer;
+    const clearIdleHeartbeat = () => {
+      if (idleHeartbeatTimer) {
+        clearTimeout(idleHeartbeatTimer);
+        idleHeartbeatTimer = undefined;
+      }
+    };
+    const scheduleIdleHeartbeat = () => {
+      if (!params.onProgressMessage) {
+        return;
+      }
+      clearIdleHeartbeat();
+      idleHeartbeatTimer = setTimeout(() => {
+        queueProgressMessage(formatIdleHeartbeat());
+        scheduleIdleHeartbeat();
+      }, IDLE_PROGRESS_HEARTBEAT_MS);
+    };
     const queueProgressMessage = (message) => {
       if (!params.onProgressMessage || !message.trim()) {
         return;
@@ -1240,6 +1261,7 @@ async function runCodexPrompt(params) {
         logError(`[wechat-channel.ts][2026-03-23] Failed to forward progress update for ${params.senderId}: ${String(err)}`);
       });
     };
+    scheduleIdleHeartbeat();
     const stdoutRl = readline.createInterface({
       input: child.stdout,
       crlfDelay: Infinity
@@ -1249,6 +1271,7 @@ async function runCodexPrompt(params) {
         return;
       try {
         const event = JSON.parse(line);
+        scheduleIdleHeartbeat();
         if (event.type === "thread.started" && typeof event.thread_id === "string") {
           startedThreadId = event.thread_id;
         }
@@ -1284,16 +1307,19 @@ async function runCodexPrompt(params) {
     });
     stderrRl.on("line", (line) => {
       if (line.trim()) {
+        scheduleIdleHeartbeat();
         stderr += `${line}
 `;
         log(`[codex:${params.senderId}] ${line}`);
       }
     });
     child.on("error", (err) => {
+      clearIdleHeartbeat();
       rejected = true;
       reject(err);
     });
     child.on("close", (code) => {
+      clearIdleHeartbeat();
       stdoutRl.close();
       stderrRl.close();
       progressDispatch.finally(() => {

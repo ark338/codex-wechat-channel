@@ -46,6 +46,7 @@ const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
+const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 
@@ -1372,6 +1373,10 @@ function formatCommandCompleted(item: {
   return lines.join("\n");
 }
 
+function formatIdleHeartbeat(): string {
+  return "🧠仍在处理中...";
+}
+
 async function runRawCodexCommand(params: {
   cwd: string;
   senderId: string;
@@ -1665,6 +1670,25 @@ async function runCodexPrompt(params: {
     let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
+    let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearIdleHeartbeat = () => {
+      if (idleHeartbeatTimer) {
+        clearTimeout(idleHeartbeatTimer);
+        idleHeartbeatTimer = undefined;
+      }
+    };
+
+    const scheduleIdleHeartbeat = () => {
+      if (!params.onProgressMessage) {
+        return;
+      }
+      clearIdleHeartbeat();
+      idleHeartbeatTimer = setTimeout(() => {
+        queueProgressMessage(formatIdleHeartbeat());
+        scheduleIdleHeartbeat();
+      }, IDLE_PROGRESS_HEARTBEAT_MS);
+    };
 
     const queueProgressMessage = (message: string) => {
       if (!params.onProgressMessage || !message.trim()) {
@@ -1678,6 +1702,8 @@ async function runCodexPrompt(params: {
           );
         });
     };
+
+    scheduleIdleHeartbeat();
 
     const stdoutRl = readline.createInterface({
       input: child.stdout,
@@ -1698,6 +1724,7 @@ async function runCodexPrompt(params: {
             status?: string;
           };
         };
+        scheduleIdleHeartbeat();
         if (event.type === "thread.started" && typeof event.thread_id === "string") {
           startedThreadId = event.thread_id;
         }
@@ -1748,17 +1775,20 @@ async function runCodexPrompt(params: {
     });
     stderrRl.on("line", (line) => {
       if (line.trim()) {
+        scheduleIdleHeartbeat();
         stderr += `${line}\n`;
         log(`[codex:${params.senderId}] ${line}`);
       }
     });
 
     child.on("error", (err) => {
+      clearIdleHeartbeat();
       rejected = true;
       reject(err);
     });
 
     child.on("close", (code) => {
+      clearIdleHeartbeat();
       stdoutRl.close();
       stderrRl.close();
       void progressDispatch.finally(() => {
