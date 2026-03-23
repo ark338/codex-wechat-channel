@@ -1884,20 +1884,28 @@ async function runCodexPrompt(params: {
   sandboxMode: SandboxMode;
   onProgressMessage?: (message: string) => Promise<void>;
 }): Promise<CodexRunResult> {
-  const execArgs = ["exec", "--json", "-s", params.sandboxMode, "-C", params.cwd];
+  const execArgs = ["exec", "-s", params.sandboxMode, "-C", params.cwd];
+  const promptArgs = ["--json"];
   if (params.model) {
-    execArgs.push("-m", params.model);
+    promptArgs.push("-m", params.model);
   }
   if (params.reasoningEffort) {
-    execArgs.push("-c", `model_reasoning_effort="${params.reasoningEffort}"`);
+    promptArgs.push("-c", `model_reasoning_effort="${params.reasoningEffort}"`);
   }
-  for (const imagePath of params.imagePaths ?? []) {
-    execArgs.push("--image", imagePath);
+
+  if (params.threadId) {
+    for (const imagePath of params.imagePaths ?? []) {
+      promptArgs.push("--image", imagePath);
+    }
+  } else {
+    for (const imagePath of params.imagePaths ?? []) {
+      execArgs.push("--image", imagePath);
+    }
   }
 
   const args = params.threadId
-    ? [...execArgs, "resume", params.threadId, params.prompt]
-    : [...execArgs, params.prompt];
+    ? [...execArgs, "resume", ...promptArgs, params.threadId, params.prompt]
+    : [...execArgs, ...promptArgs, params.prompt];
 
   return await new Promise<CodexRunResult>((resolve, reject) => {
     const child = spawn("codex", args, {
