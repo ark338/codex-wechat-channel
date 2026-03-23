@@ -1316,6 +1316,10 @@ async function runCodexPrompt(params) {
     child.on("error", (err) => {
       clearIdleHeartbeat();
       rejected = true;
+      if ("code" in err && err.code === "ENOENT") {
+        reject(new Error(`Failed to launch Codex. cwd=${params.cwd}. Ensure this working directory exists and the 'codex' command is available in PATH for the running controller process.`));
+        return;
+      }
       reject(err);
     });
     child.on("close", (code) => {
@@ -1375,6 +1379,17 @@ function cacheContextToken(senderId, token) {
 }
 function getCachedContextToken(senderId) {
   return contextTokenCache.get(senderId);
+}
+function ensureRunnableThreadCwd(thread, senderId) {
+  const configuredCwd = thread.cwd?.trim() ? thread.cwd : process.cwd();
+  if (fs.existsSync(configuredCwd)) {
+    return configuredCwd;
+  }
+  const fallbackCwd = process.cwd();
+  logError(`[wechat-channel.ts][2026-03-23] Missing cwd for ${senderId}: ${configuredCwd}. Falling back to ${fallbackCwd}`);
+  thread.cwd = fallbackCwd;
+  thread.updatedAt = nowIso();
+  return fallbackCwd;
 }
 async function handleCommand(params) {
   const trimmed = params.commandText.trim();
@@ -1459,8 +1474,11 @@ async function handleUserMessage(params) {
     return response;
   }
   const thread = getActiveThread(senderState);
+  const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
+  senderState.updatedAt = nowIso();
+  saveSessionStore(sessionStore);
   const run = await runCodexPrompt({
-    cwd: thread.cwd,
+    cwd: runnableCwd,
     prompt: trimmed,
     threadId: thread.threadId,
     senderId: params.senderId,

@@ -37,6 +37,7 @@
 - Added a dedicated Codex quota-exhaustion error mapping so WeChat now receives a clear `usage_limit_reached` message with reset time, remaining wait duration, and any local quota snapshot that can be recovered from the active thread.
 - Prefixed every intermediate process message forwarded to WeChat with `🧠` so it is visually distinct from the final answer.
 - Added a 30-second idle heartbeat during Codex execution so WeChat receives `🧠仍在处理中...` whenever no real progress event has arrived for 30 seconds.
+- Added a stale-`cwd` recovery path so old WeChat thread sessions that still point at a removed directory automatically fall back to the current controller working directory instead of failing with a misleading `spawn codex ENOENT`.
 
 ### Verification
 - `npm run build`
@@ -56,6 +57,7 @@
 - Regression check that intermediate process messages now begin with `🧠` while final answers remain unchanged
 - Fake-Codex smoke test confirming the `🧠` prefix appears on reasoning summaries, command start/completion, and intermediate progress messages only
 - Delayed fake-Codex smoke test confirming a `🧠仍在处理中...` heartbeat is emitted after 30 seconds of silence and stops once the final reply arrives
+- Fake-Codex regression test with a saved session pointing at the removed `claude-code-wechat-channel` path, confirming the controller falls back to the current working directory and still launches Codex successfully
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
