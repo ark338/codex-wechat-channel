@@ -10,6 +10,7 @@
 - `wechat-channel.ts`
 - `dist/setup.js`
 - `dist/wechat-channel.js`
+- `CHANGELOG.md`
 
 ### Why
 - Replace the Claude Code channel plugin flow with a local Codex CLI controller for WeChat.
@@ -19,12 +20,27 @@
 ### Issues Found and Fixes
 - The original build script required a global `bun` binary; switched it to `npx --yes bun` so `npm run build` works on machines that only have Node and npm.
 - The first sync-buffer persistence attempt wrote JSON-quoted strings; fixed it to write the raw long-poll buffer text.
+- `/threads` originally looked like it should list Codex global threads, but it actually listed only the controller-managed threads for the current WeChat sender; added `/codex-threads` and clarified the help text.
+- Long command names were awkward on a phone keyboard; added short aliases and made `/switch` accept a numbered Codex global thread entry or a raw thread id.
+- Reusing an attached Codex global thread failed because `codex exec resume` does not accept `-C` after the session id; moved `-C` to the `codex exec -C <cwd> resume ...` position that the CLI actually supports.
+- Added thread-level `/m` and `/e` settings so WeChat threads can persist both model and reasoning effort, and wired the Codex CLI call to use `-m <model>` plus `-c model_reasoning_effort="..."`.
+- Added `/cfg` for inspecting the active thread execution config and `/cm` as a raw Codex CLI bridge with explicit risk messaging.
+- Added `/i` for active-thread runtime inspection, including local config, Codex thread metadata from `~/.codex/state_5.sqlite`, usage totals, and the latest quota snapshot parsed from the local rollout log.
+- Added `/sb` so each WeChat thread can preselect the sandbox level for future Codex runs, which is the closest reliable substitute for per-command approvals in this bridge.
+- Verified that current Codex CLI `exec --json` does not expose a machine-readable approval callback path for WeChat approve/reject commands; documented that limit instead of faking interactive approval support.
+- Top-level `codex -s ... exec` was ignored by the local CLI, so the controller now passes sandbox mode in the `codex exec -s ...` position that Codex actually honors.
 
 ### Verification
 - `npm run build`
 - `node cli.mjs help`
 - `node cli.mjs install`
 - Smoke test with a fake `codex` executable that exercised `runCodexPrompt` and command handling for `/new`, `/cwd`, `/threads`, and `/reset`
+- Smoke test for `/codex-threads` against a temporary `~/.codex/session_index.jsonl`
+- Smoke test for `/switch 1`, `/sw 1`, `/ct`, and `/h` against a temporary `~/.codex/session_index.jsonl`
+- Real Codex CLI validation for `codex exec -C <cwd> resume <thread_id> --json <prompt>`
+- Real Codex CLI validation that `-c model_reasoning_effort="high"` is the config key Codex actually honors
+- Real Codex CLI validation that `codex exec -s <sandbox> --json ...` is honored, including the `resume` path used by the controller
+- Local validation of `/i` against the operator's `~/.codex/state_5.sqlite` and rollout logs
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

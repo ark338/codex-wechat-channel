@@ -7,7 +7,7 @@ var __require = /* @__PURE__ */ createRequire(import.meta.url);
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import * as readline from "readline";
 import { fileURLToPath } from "url";
 var APP_NAME = "wechat-codex";
@@ -15,6 +15,8 @@ var APP_VERSION = "0.1.0";
 var DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
 var BOT_TYPE = "3";
 var STORAGE_DIR = path.join(process.env.HOME || "~", ".codex", "wechat");
+var CODEX_SESSION_INDEX_FILE = path.join(process.env.HOME || "~", ".codex", "session_index.jsonl");
+var CODEX_STATE_DB_FILE = path.join(process.env.HOME || "~", ".codex", "state_5.sqlite");
 var ACCOUNT_FILE = path.join(STORAGE_DIR, "account.json");
 var LEGACY_ACCOUNT_FILE = path.join(process.env.HOME || "~", ".claude", "channels", "wechat", "account.json");
 var SESSIONS_FILE = path.join(STORAGE_DIR, "sessions.json");
@@ -78,12 +80,214 @@ function shortThreadId(threadId) {
     return "pending";
   return threadId.length <= 12 ? threadId : `${threadId.slice(0, 8)}\u2026${threadId.slice(-4)}`;
 }
+function normalizeSmartQuotes(input) {
+  return input.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+}
+function stripAnsi(input) {
+  return input.replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
+}
+function splitCliArgs(input) {
+  const normalized = normalizeSmartQuotes(input).trim();
+  if (!normalized)
+    return [];
+  const args = [];
+  let current = "";
+  let quote = null;
+  let escaping = false;
+  for (const char of normalized) {
+    if (escaping) {
+      current += char;
+      escaping = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) {
+        quote = null;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (current) {
+        args.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (quote) {
+    throw new Error("Unclosed quote in command.");
+  }
+  if (escaping) {
+    current += "\\";
+  }
+  if (current) {
+    args.push(current);
+  }
+  return args;
+}
+function normalizeReasoningEffort(input) {
+  if (typeof input !== "string") {
+    return;
+  }
+  const normalized = input.trim().toLowerCase();
+  switch (normalized) {
+    case "clear":
+    case "default":
+    case "unset":
+      return;
+    case "n":
+    case "none":
+      return "none";
+    case "min":
+    case "minimal":
+      return "minimal";
+    case "l":
+    case "low":
+      return "low";
+    case "m":
+    case "medium":
+      return "medium";
+    case "h":
+    case "high":
+      return "high";
+    case "xh":
+    case "eh":
+    case "xhigh":
+    case "extra-high":
+    case "extra_high":
+      return "xhigh";
+    default:
+      return;
+  }
+}
+function normalizeSandboxMode(input) {
+  if (typeof input !== "string") {
+    return;
+  }
+  const normalized = input.trim().toLowerCase();
+  switch (normalized) {
+    case "ro":
+    case "read":
+    case "read-only":
+      return "read-only";
+    case "ws":
+    case "workspace":
+    case "workspace-write":
+      return "workspace-write";
+    case "dfa":
+    case "full":
+    case "danger":
+    case "danger-full-access":
+      return "danger-full-access";
+    default:
+      return;
+  }
+}
+function formatUnixTimestamp(input) {
+  if (input === null || input === undefined) {
+    return;
+  }
+  if (typeof input === "number" && Number.isFinite(input)) {
+    if (input > 1000000000000) {
+      return new Date(input).toISOString();
+    }
+    if (input > 1e9) {
+      return new Date(input * 1000).toISOString();
+    }
+  }
+  if (typeof input === "string" && input.trim()) {
+    const parsed = Number(input);
+    if (Number.isFinite(parsed)) {
+      return formatUnixTimestamp(parsed);
+    }
+    const date = new Date(input);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toISOString();
+    }
+  }
+  return;
+}
+function parseSandboxPolicy(raw) {
+  if (!raw?.trim()) {
+    return "(unknown)";
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.type === "string" && parsed.type) {
+      return parsed.type;
+    }
+  } catch {}
+  return raw;
+}
+function summarizeCredits(raw) {
+  if (!raw || typeof raw !== "object") {
+    return;
+  }
+  const credits = raw;
+  if (credits.unlimited) {
+    return "unlimited";
+  }
+  if (typeof credits.balance === "number") {
+    return `balance=${credits.balance}`;
+  }
+  if (credits.has_credits === false) {
+    return "none";
+  }
+  if (credits.has_credits === true) {
+    return "available";
+  }
+  return;
+}
+function getAllowedEffortsForModel(model) {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized)
+    return null;
+  const map = {
+    "gpt-5-pro": ["high"],
+    "gpt-5.4-pro": ["medium", "high", "xhigh"],
+    "gpt-5.2-pro": ["medium", "high", "xhigh"],
+    "gpt-5.4": ["none", "minimal", "low", "medium", "high", "xhigh"],
+    "gpt-5": ["none", "minimal", "low", "medium", "high", "xhigh"],
+    "gpt-5-mini": ["none", "minimal", "low", "medium", "high", "xhigh"],
+    "gpt-5.4-mini": ["none", "minimal", "low", "medium", "high", "xhigh"],
+    "gpt-5.2": ["low", "medium", "high", "xhigh"],
+    "gpt-5.2-codex": ["low", "medium", "high", "xhigh"],
+    "gpt-5.3-codex": ["low", "medium", "high", "xhigh"],
+    "codex-mini-latest": ["low", "medium", "high", "xhigh"]
+  };
+  return map[normalized] ?? null;
+}
+function formatThreadConfig(thread) {
+  return [
+    `active=${thread.name}`,
+    `cwd=${thread.cwd}`,
+    `thread=${thread.threadId ?? "pending"}`,
+    `model=${thread.model ?? "(default)"}`,
+    `effort=${thread.reasoningEffort ?? "(default)"}`,
+    `sandbox=${thread.sandboxMode}`
+  ].join(`
+`);
+}
 function normalizeThreadRecord(name, raw) {
   const createdAt = typeof raw?.createdAt === "string" ? raw.createdAt : nowIso();
   return {
     name,
     cwd: typeof raw?.cwd === "string" && raw.cwd ? raw.cwd : process.cwd(),
     threadId: typeof raw?.threadId === "string" && raw.threadId ? raw.threadId : undefined,
+    model: typeof raw?.model === "string" && raw.model ? raw.model : undefined,
+    reasoningEffort: normalizeReasoningEffort(raw?.reasoningEffort),
+    sandboxMode: normalizeSandboxMode(raw?.sandboxMode) ?? "danger-full-access",
     createdAt,
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : createdAt
   };
@@ -136,6 +340,9 @@ function createThreadRecord(name, cwd) {
   return {
     name,
     cwd,
+    model: undefined,
+    reasoningEffort: undefined,
+    sandboxMode: "danger-full-access",
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -192,13 +399,16 @@ function listThreads(senderState) {
   return lines.length ? lines.join(`
 `) : "No threads yet.";
 }
-function setActiveThread(senderState, name) {
-  if (!senderState.threads[name]) {
-    return `Thread "${name}" does not exist. Use /new ${name} to create it.`;
+function makeUniqueThreadName(senderState, baseName) {
+  const normalizedBase = baseName.trim() || "imported";
+  if (!senderState.threads[normalizedBase]) {
+    return normalizedBase;
   }
-  senderState.activeThreadName = name;
-  senderState.updatedAt = nowIso();
-  return `Switched to thread "${name}".`;
+  let suffix = 2;
+  while (senderState.threads[`${normalizedBase}-${suffix}`]) {
+    suffix += 1;
+  }
+  return `${normalizedBase}-${suffix}`;
 }
 function createNewThread(senderState, name) {
   if (!name) {
@@ -235,18 +445,426 @@ function updateThreadCwd(senderState, cwdArg) {
 }
 function helpText() {
   return [
-    "Commands:",
-    "/help - show this help",
-    "/new <name> - create and switch to a new thread",
-    "/switch <name> - switch to an existing thread",
-    "/threads - list threads for this WeChat sender",
-    "/where - show the active thread and cwd",
-    "/cwd <path> - set the active thread cwd",
-    "/reset - clear the Codex thread id for the active thread",
+    "WeChat Codex quick guide:",
+    "/h - show this help",
+    "/n <name> - create a local thread and switch to it",
+    "/th - list local threads managed by this WeChat controller",
+    "/ct - list numbered Codex global threads from ~/.codex/session_index.jsonl",
+    "/sw <name|index|thread_id> - switch local thread by name, or attach a Codex global thread by index/id",
+    "/w - show active thread, cwd, model, effort, sandbox, and Codex thread id",
+    "/i - show active thread info, current runtime usage, quota, sandbox, and Codex thread metadata",
+    "/cd <path> - set the active thread cwd",
+    "/m <model|default> - set or clear the active thread default model",
+    "/e <n|min|l|m|h|xh|default> - set or clear the active thread reasoning effort",
+    "/sb <ro|ws|dfa> - set the active thread sandbox for future Codex runs",
+    "/cfg - show the active thread execution config",
+    "/rs - clear the Codex thread id for the active thread",
+    "/cm <raw codex args> - run raw Codex CLI arguments in the active cwd",
     "",
-    "Any normal text message is sent to the active Codex thread."
+    "Examples:",
+    "/ct",
+    "/sw 13",
+    "/i",
+    "/m gpt-5.4",
+    "/e xh",
+    "/sb ws",
+    "/cd ~/work/my-repo",
+    "/cm review --uncommitted",
+    "",
+    "Risk:",
+    "/cm runs raw Codex CLI arguments. Interactive or long-running commands may fail, timeout, or do something expensive. Use it carefully.",
+    "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
+    "",
+    "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings."
   ].join(`
 `);
+}
+function loadCodexSessionIndex() {
+  if (!fs.existsSync(CODEX_SESSION_INDEX_FILE)) {
+    return [];
+  }
+  const raw = fs.readFileSync(CODEX_SESSION_INDEX_FILE, "utf-8");
+  const sessions = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed.id)
+        continue;
+      sessions.push({
+        id: parsed.id,
+        threadName: parsed.thread_name || "(unnamed thread)",
+        updatedAt: parsed.updated_at || "(unknown time)"
+      });
+    } catch {}
+  }
+  sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  return sessions;
+}
+function listCodexThreads() {
+  try {
+    if (!fs.existsSync(CODEX_SESSION_INDEX_FILE)) {
+      return `Codex global thread index not found: ${CODEX_SESSION_INDEX_FILE}`;
+    }
+    const sessions = loadCodexSessionIndex();
+    if (!sessions.length) {
+      return "No Codex global threads found in the local session index.";
+    }
+    return [
+      `Codex global threads (${sessions.length}):`,
+      ...sessions.map((session, index) => `${index + 1}. ${session.updatedAt} | ${session.threadName} | ${session.id}`)
+    ].join(`
+`);
+  } catch (err) {
+    return `Failed to read Codex global threads: ${String(err)}`;
+  }
+}
+function attachCodexThreadToSender(senderState, selector) {
+  const trimmed = selector.trim();
+  if (!trimmed) {
+    return "Usage: /switch <name|index|thread_id>";
+  }
+  const existingLocal = senderState.threads[trimmed];
+  if (existingLocal) {
+    senderState.activeThreadName = trimmed;
+    senderState.updatedAt = nowIso();
+    return `Switched to local thread "${trimmed}".`;
+  }
+  const sessions = loadCodexSessionIndex();
+  if (!sessions.length) {
+    return "No Codex global threads found in the local session index.";
+  }
+  let target;
+  if (/^\d+$/.test(trimmed)) {
+    const index = Number(trimmed);
+    if (index >= 1 && index <= sessions.length) {
+      target = sessions[index - 1];
+    }
+  }
+  if (!target) {
+    target = sessions.find((session) => session.id === trimmed);
+  }
+  if (!target) {
+    return `Thread "${trimmed}" does not exist locally, and no Codex global thread matched that index/id.`;
+  }
+  const existingByThreadId = Object.values(senderState.threads).find((thread) => thread.threadId === target?.id);
+  if (existingByThreadId) {
+    existingByThreadId.updatedAt = nowIso();
+    senderState.activeThreadName = existingByThreadId.name;
+    senderState.updatedAt = nowIso();
+    return `Switched to "${existingByThreadId.name}" using Codex thread ${target.id}.`;
+  }
+  const currentThread = getActiveThread(senderState);
+  const nextName = makeUniqueThreadName(senderState, target.threadName);
+  senderState.threads[nextName] = {
+    name: nextName,
+    cwd: currentThread.cwd,
+    threadId: target.id,
+    model: currentThread.model,
+    reasoningEffort: currentThread.reasoningEffort,
+    sandboxMode: currentThread.sandboxMode,
+    createdAt: nowIso(),
+    updatedAt: nowIso()
+  };
+  senderState.activeThreadName = nextName;
+  senderState.updatedAt = nowIso();
+  return [
+    `Attached Codex thread ${target.id} to local thread "${nextName}".`,
+    `cwd remains ${currentThread.cwd}`
+  ].join(`
+`);
+}
+function setThreadModel(senderState, modelArg) {
+  const thread = getActiveThread(senderState);
+  const normalized = normalizeSmartQuotes(modelArg).trim();
+  if (!normalized) {
+    return "Usage: /m <model|default>";
+  }
+  if (["clear", "default", "unset"].includes(normalized.toLowerCase())) {
+    thread.model = undefined;
+    thread.updatedAt = nowIso();
+    senderState.updatedAt = nowIso();
+    return `Cleared model for thread "${thread.name}".`;
+  }
+  const allowedEfforts = getAllowedEffortsForModel(normalized);
+  if (thread.reasoningEffort && allowedEfforts && !allowedEfforts.includes(thread.reasoningEffort)) {
+    return [
+      `Model ${normalized} does not support effort ${thread.reasoningEffort}.`,
+      `Allowed efforts: ${allowedEfforts.join(", ")}`,
+      "Change effort first with /e, or use /e default to clear it."
+    ].join(`
+`);
+  }
+  thread.model = normalized;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  log(`[wechat-channel.ts][2026-03-23] Updated model for thread "${thread.name}" to ${normalized}`);
+  if (allowedEfforts) {
+    return [
+      `Set model for thread "${thread.name}" to ${normalized}.`,
+      `Allowed efforts: ${allowedEfforts.join(", ")}`
+    ].join(`
+`);
+  }
+  return [
+    `Set model for thread "${thread.name}" to ${normalized}.`,
+    "Compatibility note: this model is not in the local map; Codex will validate it at runtime."
+  ].join(`
+`);
+}
+function setThreadReasoningEffort(senderState, effortArg) {
+  const thread = getActiveThread(senderState);
+  const raw = normalizeSmartQuotes(effortArg).trim();
+  if (!raw) {
+    return "Usage: /e <n|min|l|m|h|xh|default>";
+  }
+  if (["clear", "default", "unset"].includes(raw.toLowerCase())) {
+    thread.reasoningEffort = undefined;
+    thread.updatedAt = nowIso();
+    senderState.updatedAt = nowIso();
+    return `Cleared reasoning effort for thread "${thread.name}".`;
+  }
+  const normalized = normalizeReasoningEffort(raw);
+  if (!normalized) {
+    return "Unknown effort. Use one of: n, min, l, m, h, xh, default";
+  }
+  const allowedEfforts = thread.model ? getAllowedEffortsForModel(thread.model) : null;
+  if (thread.model && allowedEfforts && !allowedEfforts.includes(normalized)) {
+    return [
+      `Model ${thread.model} does not support effort ${normalized}.`,
+      `Allowed efforts: ${allowedEfforts.join(", ")}`
+    ].join(`
+`);
+  }
+  thread.reasoningEffort = normalized;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  log(`[wechat-channel.ts][2026-03-23] Updated reasoning effort for thread "${thread.name}" to ${normalized}`);
+  if (thread.model && !allowedEfforts) {
+    return [
+      `Set reasoning effort for thread "${thread.name}" to ${normalized}.`,
+      `Compatibility note: ${thread.model} is not in the local map; Codex will validate it at runtime.`
+    ].join(`
+`);
+  }
+  return `Set reasoning effort for thread "${thread.name}" to ${normalized}.`;
+}
+function setThreadSandboxMode(senderState, sandboxArg) {
+  const thread = getActiveThread(senderState);
+  const normalized = normalizeSandboxMode(normalizeSmartQuotes(sandboxArg).trim());
+  if (!normalized) {
+    return "Usage: /sb <ro|ws|dfa>";
+  }
+  thread.sandboxMode = normalized;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  log(`[wechat-channel.ts][2026-03-23] Updated sandbox for thread "${thread.name}" to ${normalized}`);
+  return [
+    `Set sandbox for thread "${thread.name}" to ${normalized}.`,
+    "This affects future Codex runs from WeChat."
+  ].join(`
+`);
+}
+function escapeSqlValue(input) {
+  return input.replace(/'/g, "''");
+}
+function loadCodexRuntimeRow(threadId) {
+  if (!fs.existsSync(CODEX_STATE_DB_FILE)) {
+    return { error: `Codex state DB not found: ${CODEX_STATE_DB_FILE}` };
+  }
+  const sql = [
+    "select",
+    "  id, title, cwd, tokens_used, model, reasoning_effort,",
+    "  approval_mode, sandbox_policy, updated_at, cli_version, rollout_path",
+    "from threads",
+    `where id = '${escapeSqlValue(threadId)}'`,
+    "limit 1;"
+  ].join(" ");
+  const result = spawnSync("sqlite3", ["-json", CODEX_STATE_DB_FILE, sql], {
+    encoding: "utf-8"
+  });
+  if (result.error) {
+    return { error: `Failed to execute sqlite3: ${result.error.message}` };
+  }
+  if (result.status !== 0) {
+    return { error: (result.stderr || "sqlite3 failed").trim() };
+  }
+  try {
+    const parsed = JSON.parse(result.stdout || "[]");
+    if (!parsed.length) {
+      return {};
+    }
+    return { row: parsed[0] };
+  } catch (err) {
+    return { error: `Failed to parse sqlite3 JSON: ${String(err)}` };
+  }
+}
+function readLatestTokenSnapshot(rolloutPath) {
+  if (!rolloutPath || !fs.existsSync(rolloutPath)) {
+    return;
+  }
+  let text = "";
+  const tailed = spawnSync("tail", ["-n", "400", rolloutPath], {
+    encoding: "utf-8"
+  });
+  if (!tailed.error && tailed.status === 0 && tailed.stdout) {
+    text = tailed.stdout;
+  } else {
+    text = fs.readFileSync(rolloutPath, "utf-8");
+  }
+  const lines = text.split(/\r?\n/).reverse();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed.type !== "event_msg" || parsed.payload?.type !== "token_count") {
+        continue;
+      }
+      return {
+        totalTokens: parsed.payload.info?.total_token_usage?.total_tokens,
+        lastTurnTokens: parsed.payload.info?.last_token_usage?.total_tokens,
+        contextWindow: parsed.payload.info?.model_context_window,
+        primaryUsedPercent: parsed.payload.rate_limits?.primary?.used_percent,
+        primaryResetAt: formatUnixTimestamp(parsed.payload.rate_limits?.primary?.resets_at),
+        secondaryUsedPercent: parsed.payload.rate_limits?.secondary?.used_percent,
+        secondaryResetAt: formatUnixTimestamp(parsed.payload.rate_limits?.secondary?.resets_at),
+        creditsSummary: summarizeCredits(parsed.payload.rate_limits?.credits),
+        planType: parsed.payload.rate_limits?.plan_type ?? undefined
+      };
+    } catch {}
+  }
+  return;
+}
+function buildThreadInfo(senderState) {
+  const thread = getActiveThread(senderState);
+  const lines = [
+    `active=${thread.name}`,
+    `cwd=${thread.cwd}`,
+    `thread=${thread.threadId ?? "pending"}`,
+    `next_model=${thread.model ?? "(default)"}`,
+    `next_effort=${thread.reasoningEffort ?? "(default)"}`,
+    `next_sandbox=${thread.sandboxMode}`
+  ];
+  if (!thread.threadId) {
+    lines.push("usage=unavailable until this thread has run Codex once");
+    lines.push("quota=unavailable until this thread has a local rollout log");
+    lines.push("approval_note=live approve/reject during a running Codex exec is not supported by this bridge");
+    return lines.join(`
+`);
+  }
+  const runtime = loadCodexRuntimeRow(thread.threadId);
+  if (runtime.error) {
+    lines.push(`runtime_error=${runtime.error}`);
+    lines.push("approval_note=live approve/reject during a running Codex exec is not supported by this bridge");
+    return lines.join(`
+`);
+  }
+  if (!runtime.row) {
+    lines.push("runtime_status=thread id not found in ~/.codex/state_5.sqlite");
+    lines.push("approval_note=live approve/reject during a running Codex exec is not supported by this bridge");
+    return lines.join(`
+`);
+  }
+  const snapshot = readLatestTokenSnapshot(runtime.row.rollout_path ?? "");
+  lines.push(`title=${runtime.row.title || "(unknown)"}`);
+  lines.push(`last_model=${runtime.row.model || "(unknown)"}`);
+  lines.push(`last_effort=${runtime.row.reasoning_effort || "(unknown)"}`);
+  lines.push(`last_approval=${runtime.row.approval_mode || "(unknown)"}`);
+  lines.push(`last_sandbox=${parseSandboxPolicy(runtime.row.sandbox_policy)}`);
+  lines.push(`tokens_used=${runtime.row.tokens_used}`);
+  lines.push(`updated=${formatUnixTimestamp(runtime.row.updated_at) ?? "(unknown)"}`);
+  lines.push(`cli=${runtime.row.cli_version || "(unknown)"}`);
+  if (snapshot) {
+    lines.push(`last_turn_tokens=${snapshot.lastTurnTokens ?? "(unknown)"}`);
+    lines.push(`total_tokens=${snapshot.totalTokens ?? runtime.row.tokens_used}`);
+    lines.push(`context_window=${snapshot.contextWindow ?? "(unknown)"}`);
+    if (snapshot.primaryUsedPercent !== undefined) {
+      lines.push(`quota_5h=${snapshot.primaryUsedPercent}% reset=${snapshot.primaryResetAt ?? "(unknown)"}`);
+    }
+    if (snapshot.secondaryUsedPercent !== undefined) {
+      lines.push(`quota_7d=${snapshot.secondaryUsedPercent}% reset=${snapshot.secondaryResetAt ?? "(unknown)"}`);
+    }
+    if (snapshot.creditsSummary || snapshot.planType) {
+      lines.push(`credits=${snapshot.creditsSummary ?? "(unknown)"} plan=${snapshot.planType ?? "(unknown)"}`);
+    }
+  } else {
+    lines.push("quota=No recent token_count event found in the local rollout log");
+  }
+  lines.push("approval_note=live approve/reject during a running Codex exec is not supported by this bridge; use /sb to pre-set the sandbox");
+  return lines.join(`
+`);
+}
+async function runRawCodexCommand(params) {
+  let parsedArgs;
+  try {
+    parsedArgs = splitCliArgs(params.rawArgs);
+  } catch (err) {
+    return `Invalid /cm command: ${String(err)}`;
+  }
+  if (!parsedArgs.length) {
+    return [
+      "Usage: /cm <raw codex args>",
+      "Risk: /cm runs raw Codex CLI arguments in the active cwd. Interactive or long-running commands may fail or timeout."
+    ].join(`
+`);
+  }
+  log(`[wechat-channel.ts][2026-03-23] Running raw Codex command for ${params.senderId}: codex ${parsedArgs.join(" ")}`);
+  return await new Promise((resolve, reject) => {
+    const child = spawn("codex", parsedArgs, {
+      cwd: params.cwd,
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        CLICOLOR: "0"
+      },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+    }, 45000);
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf-8");
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf-8");
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const cleanedStdout = stripAnsi(stdout).trim();
+      const cleanedStderr = stripAnsi(stderr).trim();
+      const sections = [
+        "Risk: /cm runs raw Codex CLI arguments. Interactive, long-running, or side-effecting commands may behave differently from the Codex app/CLI TUI.",
+        `cwd=${params.cwd}`,
+        `command=codex ${parsedArgs.join(" ")}`,
+        timedOut ? "status=timed out after 45s" : `status=exit ${code ?? "unknown"}`
+      ];
+      if (cleanedStdout) {
+        sections.push("stdout:");
+        sections.push(cleanedStdout);
+      }
+      if (cleanedStderr) {
+        sections.push("stderr:");
+        sections.push(cleanedStderr);
+      }
+      if (!cleanedStdout && !cleanedStderr) {
+        sections.push("No output.");
+      }
+      resolve(sections.join(`
+`));
+    });
+  });
 }
 function extractTextFromMessage(msg) {
   if (!msg.item_list?.length)
@@ -397,7 +1015,14 @@ async function doQRLogin(baseUrl) {
   return null;
 }
 async function runCodexPrompt(params) {
-  const args = params.threadId ? ["exec", "resume", params.threadId, "--json", "-C", params.cwd, params.prompt] : ["exec", "--json", "-C", params.cwd, params.prompt];
+  const execArgs = ["exec", "--json", "-s", params.sandboxMode, "-C", params.cwd];
+  if (params.model) {
+    execArgs.push("-m", params.model);
+  }
+  if (params.reasoningEffort) {
+    execArgs.push("-c", `model_reasoning_effort="${params.reasoningEffort}"`);
+  }
+  const args = params.threadId ? [...execArgs, "resume", params.threadId, params.prompt] : [...execArgs, params.prompt];
   return await new Promise((resolve, reject) => {
     const child = spawn("codex", args, {
       cwd: params.cwd,
@@ -498,26 +1123,51 @@ async function handleCommand(params) {
   const argText = spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
   switch (command) {
     case "/help":
+    case "/h":
       return helpText();
     case "/new":
+    case "/n":
       return createNewThread(params.senderState, argText);
     case "/switch":
-      return setActiveThread(params.senderState, argText);
+    case "/sw":
+      return attachCodexThreadToSender(params.senderState, argText);
     case "/threads":
+    case "/th":
       return listThreads(params.senderState);
-    case "/where": {
+    case "/ct":
+      return listCodexThreads();
+    case "/where":
+    case "/w": {
       const thread = getActiveThread(params.senderState);
-      const threadState = thread.threadId ? shortThreadId(thread.threadId) : "pending";
-      return [
-        `active=${thread.name}`,
-        `cwd=${thread.cwd}`,
-        `thread=${threadState}`
-      ].join(`
-`);
+      return formatThreadConfig({
+        ...thread,
+        threadId: thread.threadId ? shortThreadId(thread.threadId) : "pending"
+      });
     }
+    case "/info":
+    case "/i":
+      return buildThreadInfo(params.senderState);
     case "/cwd":
+    case "/cd":
       return updateThreadCwd(params.senderState, argText);
+    case "/m":
+      return setThreadModel(params.senderState, argText);
+    case "/e":
+      return setThreadReasoningEffort(params.senderState, argText);
+    case "/sb":
+      return setThreadSandboxMode(params.senderState, argText);
+    case "/cfg":
+      return formatThreadConfig(getActiveThread(params.senderState));
+    case "/cm": {
+      const thread = getActiveThread(params.senderState);
+      return await runRawCodexCommand({
+        cwd: thread.cwd,
+        senderId: params.senderId,
+        rawArgs: argText
+      });
+    }
     case "/reset":
+    case "/rs":
       return resetActiveThread(params.senderState);
     default:
       return [
@@ -549,7 +1199,10 @@ async function handleUserMessage(params) {
     cwd: thread.cwd,
     prompt: trimmed,
     threadId: thread.threadId,
-    senderId: params.senderId
+    senderId: params.senderId,
+    model: thread.model,
+    reasoningEffort: thread.reasoningEffort,
+    sandboxMode: thread.sandboxMode
   });
   if (run.threadId && run.threadId !== thread.threadId) {
     thread.threadId = run.threadId;
@@ -723,11 +1376,17 @@ if (isDirectRun) {
   });
 }
 export {
+  splitCliArgs,
+  setThreadSandboxMode,
   runCodexPrompt,
   normalizeSessionStore,
+  normalizeSandboxMode,
+  normalizeReasoningEffort,
   loadSessionStore,
   listThreads,
   handleCommand,
   getActiveThread,
-  ensureSenderState
+  formatThreadConfig,
+  ensureSenderState,
+  buildThreadInfo
 };
