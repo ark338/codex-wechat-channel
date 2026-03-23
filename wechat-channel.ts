@@ -1333,7 +1333,7 @@ function formatThinkingSummary(text: string): string {
   const maxLength = 1200;
   const body =
     normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
-  return `思考摘要:\n${body}`;
+  return `🧠思考摘要:\n${body}`;
 }
 
 function truncateWechatText(text: string, maxLength = 1200): string {
@@ -1345,11 +1345,11 @@ function truncateWechatText(text: string, maxLength = 1200): string {
 }
 
 function formatProgressMessage(text: string): string {
-  return `执行进度:\n${truncateWechatText(text)}`;
+  return `🧠执行进度:\n${truncateWechatText(text)}`;
 }
 
 function formatCommandStarted(command: string): string {
-  return `执行命令:\n${truncateWechatText(command, 600)}`;
+  return `🧠执行命令:\n${truncateWechatText(command, 600)}`;
 }
 
 function formatCommandCompleted(item: {
@@ -1359,7 +1359,7 @@ function formatCommandCompleted(item: {
   status?: string;
 }): string {
   const lines = [
-    `命令完成: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
+    `🧠命令完成: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
     truncateWechatText(item.command || "(unknown command)", 600),
   ];
 

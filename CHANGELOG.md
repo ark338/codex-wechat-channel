@@ -35,6 +35,7 @@
 - Expanded `/tg` from reasoning-only forwarding to a broader execution-process stream: reasoning summaries, command execution start/completion, and intermediate progress messages.
 - Tightened the `/tg` progress buffering logic so an `agent_message` is only forwarded as progress after a later distinct `agent_message` arrives, which avoids treating the final answer itself as a progress update.
 - Added a dedicated Codex quota-exhaustion error mapping so WeChat now receives a clear `usage_limit_reached` message with reset time, remaining wait duration, and any local quota snapshot that can be recovered from the active thread.
+- Prefixed every intermediate process message forwarded to WeChat with `🧠` so it is visually distinct from the final answer.
 
 ### Verification
 - `npm run build`
@@ -51,6 +52,8 @@
 - Fake-Codex smoke test for `/tg on`, `thinking=on`, and forwarding reasoning summaries, intermediate progress messages, plus command execution start/completion before the final answer
 - Real Codex CLI validation that some `codex exec --json` turns emit `item.type = "reasoning"` summaries that the bridge can forward
 - Fake-Codex quota test that exits with `usage_limit_reached`, proving the bridge now returns reset time, wait duration, and quota snapshot details instead of a generic `code 1`
+- Regression check that intermediate process messages now begin with `🧠` while final answers remain unchanged
+- Fake-Codex smoke test confirming the `🧠` prefix appears on reasoning summaries, command start/completion, and intermediate progress messages only
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

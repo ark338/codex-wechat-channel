@@ -963,7 +963,7 @@ function formatThinkingSummary(text) {
   const maxLength = 1200;
   const body = normalized.length > maxLength ? `${normalized.slice(0, maxLength)}
 ...(truncated)` : normalized;
-  return `\u601D\u8003\u6458\u8981:
+  return `\uD83E\uDDE0\u601D\u8003\u6458\u8981:
 ${body}`;
 }
 function truncateWechatText(text, maxLength = 1200) {
@@ -974,16 +974,16 @@ function truncateWechatText(text, maxLength = 1200) {
 ...(truncated)` : normalized;
 }
 function formatProgressMessage(text) {
-  return `\u6267\u884C\u8FDB\u5EA6:
+  return `\uD83E\uDDE0\u6267\u884C\u8FDB\u5EA6:
 ${truncateWechatText(text)}`;
 }
 function formatCommandStarted(command) {
-  return `\u6267\u884C\u547D\u4EE4:
+  return `\uD83E\uDDE0\u6267\u884C\u547D\u4EE4:
 ${truncateWechatText(command, 600)}`;
 }
 function formatCommandCompleted(item) {
   const lines = [
-    `\u547D\u4EE4\u5B8C\u6210: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
+    `\uD83E\uDDE0\u547D\u4EE4\u5B8C\u6210: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
     truncateWechatText(item.command || "(unknown command)", 600)
   ];
   const output = truncateWechatText(item.aggregated_output || "");
