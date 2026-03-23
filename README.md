@@ -19,6 +19,7 @@
 - 让一个微信用户维护多个本地 thread
 - 切换到已有的 Codex 全局 thread
 - 给不同 thread 配置不同的 `cwd / model / effort / sandbox`
+- 按 thread 决定是否把 Codex 的 reasoning summary 发到微信
 - 查看当前 thread 的本地运行信息、累计用量和限额快照
 
 它**不**是 Codex App 的完整 UI 复刻，没有图形化 diff、文件树、审批按钮或多标签页面。
@@ -105,6 +106,7 @@ npx wechat-codex-channel start
 /m gpt-5.4
 /e xh
 /sb ws
+/tg on
 帮我看看这个仓库现在有几个文件
 ```
 
@@ -117,6 +119,7 @@ npx wechat-codex-channel start
 - `/m gpt-5.4`：`model`，设置模型
 - `/e xh`：`effort`，设置 reasoning effort 为 `xhigh`
 - `/sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
+- `/tg on`：`thinking`，打开 reasoning summary 转发
 - 最后一条普通文本：真正发给 Codex
 
 ## 微信命令说明
@@ -156,6 +159,9 @@ npx wechat-codex-channel start
   - `ro` = `read-only`
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
+- `/tg <on|off>` (`thinking`)
+  - 打开或关闭当前 thread 的 reasoning summary 转发
+  - 只有当 Codex 这轮真的产生了 `reasoning` 事件时，微信里才会收到思考摘要
 - `/cfg` (`config`)
   - 查看当前 thread 的执行配置
 
@@ -189,11 +195,13 @@ thread=019d...
 model=gpt-5.4
 effort=xhigh
 sandbox=workspace-write
+thinking=on
 ```
 
 `/i` 是详细版，除了上面的本地配置，还会补这些信息：
 
 - 当前绑定的 Codex thread id
+- thinking summary 是否开启
 - Codex 本地状态库里的 `title / model / effort / approval / sandbox`
 - 累计 `tokens_used`
 - 最近一次 turn 的 token 用量
@@ -226,6 +234,7 @@ sandbox=workspace-write
 - 默认 `model`
 - 默认 `effort`
 - 默认 `sandbox`
+- `thinking` 开关
 
 ### 2. Codex 全局 thread
 
@@ -256,7 +265,12 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 这意味着：
 
 - `/m`、`/e`、`/sb` 是**线程级持久设置**
+- `/tg` 也是**线程级持久设置**
 - 不是只对下一条消息生效
+
+如果 `/tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的 `reasoning` 事件以“思考摘要”消息发到微信。
+
+这点要注意：不是每一轮都一定有思考摘要。是否出现，取决于 Codex 这一轮是否真的发出了 `reasoning` item。
 
 ## 关于审批
 

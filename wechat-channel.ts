@@ -84,6 +84,7 @@ interface ThreadRecord {
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
   sandboxMode: SandboxMode;
+  thinkingEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -474,6 +475,7 @@ function formatThreadConfig(thread: ThreadRecord): string {
     `model=${thread.model ?? "(default)"}`,
     `effort=${thread.reasoningEffort ?? "(default)"}`,
     `sandbox=${thread.sandboxMode}`,
+    `thinking=${thread.thinkingEnabled ? "on" : "off"}`,
   ].join("\n");
 }
 
@@ -486,6 +488,7 @@ function normalizeThreadRecord(name: string, raw: Partial<ThreadRecord> | undefi
     model: typeof raw?.model === "string" && raw.model ? raw.model : undefined,
     reasoningEffort: normalizeReasoningEffort(raw?.reasoningEffort),
     sandboxMode: normalizeSandboxMode(raw?.sandboxMode) ?? "danger-full-access",
+    thinkingEnabled: raw?.thinkingEnabled === true,
     createdAt,
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : createdAt,
   };
@@ -554,6 +557,7 @@ function createThreadRecord(name: string, cwd: string): ThreadRecord {
     model: undefined,
     reasoningEffort: undefined,
     sandboxMode: "danger-full-access",
+    thinkingEnabled: false,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -689,6 +693,7 @@ function helpText(): string {
     "/m <model|default> (model) - set or clear the active thread default model",
     "/e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "/sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
+    "/tg <on|off> (thinking) - turn reasoning summaries to WeChat on or off for the active thread",
     "/cfg (config) - show the active thread execution config",
     "/rs (reset) - clear the Codex thread id for the active thread",
     "/cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
@@ -700,6 +705,7 @@ function helpText(): string {
     "/m gpt-5.4",
     "/e xh",
     "/sb ws",
+    "/tg on",
     "/cd ~/work/my-repo",
     "/cm review --uncommitted",
     "",
@@ -708,6 +714,8 @@ function helpText(): string {
     "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
+    "If /tg is on, reasoning summaries are forwarded to WeChat before the final answer.",
+    "A reasoning summary is sent only when Codex emits a reasoning item for that turn.",
   ].join("\n");
 }
 
@@ -823,6 +831,7 @@ function attachCodexThreadToSender(
     model: currentThread.model,
     reasoningEffort: currentThread.reasoningEffort,
     sandboxMode: currentThread.sandboxMode,
+    thinkingEnabled: currentThread.thinkingEnabled,
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };
@@ -942,6 +951,27 @@ function setThreadSandboxMode(senderState: SenderState, sandboxArg: string): str
   ].join("\n");
 }
 
+function setThreadThinkingMode(senderState: SenderState, toggleArg: string): string {
+  const thread = getActiveThread(senderState);
+  const normalized = normalizeBooleanSwitch(toggleArg);
+  if (normalized === undefined) {
+    return "Usage: /tg <on|off>";
+  }
+
+  thread.thinkingEnabled = normalized;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  log(
+    `[wechat-channel.ts][2026-03-23] Updated thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}`,
+  );
+  return [
+    `Set thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
+    normalized
+      ? "Reasoning summaries will be forwarded to WeChat before the final answer."
+      : "Only the final answer will be sent to WeChat.",
+  ].join("\n");
+}
+
 function escapeSqlValue(input: string): string {
   return input.replace(/'/g, "''");
 }
@@ -1055,6 +1085,7 @@ function buildThreadInfo(senderState: SenderState): string {
     `next_model=${thread.model ?? "(default)"}`,
     `next_effort=${thread.reasoningEffort ?? "(default)"}`,
     `next_sandbox=${thread.sandboxMode}`,
+    `thinking=${thread.thinkingEnabled ? "on" : "off"}`,
   ];
 
   if (!thread.threadId) {
@@ -1120,6 +1151,36 @@ function buildThreadInfo(senderState: SenderState): string {
     "approval_note=live approve/reject during a running Codex exec is not supported by this bridge; use /sb to pre-set the sandbox",
   );
   return lines.join("\n");
+}
+
+function normalizeBooleanSwitch(input: string): boolean | undefined {
+  const normalized = normalizeSmartQuotes(input).trim().toLowerCase();
+  switch (normalized) {
+    case "on":
+    case "1":
+    case "true":
+    case "yes":
+    case "enable":
+    case "enabled":
+      return true;
+    case "off":
+    case "0":
+    case "false":
+    case "no":
+    case "disable":
+    case "disabled":
+      return false;
+    default:
+      return undefined;
+  }
+}
+
+function formatThinkingSummary(text: string): string {
+  const normalized = text.trim();
+  const maxLength = 1200;
+  const body =
+    normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
+  return `思考摘要:\n${body}`;
 }
 
 async function runRawCodexCommand(params: {
@@ -1387,6 +1448,7 @@ async function runCodexPrompt(params: {
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
   sandboxMode: SandboxMode;
+  onReasoningSummary?: (summary: string) => Promise<void>;
 }): Promise<CodexRunResult> {
   const execArgs = ["exec", "--json", "-s", params.sandboxMode, "-C", params.cwd];
   if (params.model) {
@@ -1410,6 +1472,8 @@ async function runCodexPrompt(params: {
     let startedThreadId: string | undefined;
     let replyText = "";
     let rejected = false;
+    let reasoningDispatch = Promise.resolve();
+    const seenReasoningSummaries = new Set<string>();
 
     const stdoutRl = readline.createInterface({
       input: child.stdout,
@@ -1425,6 +1489,25 @@ async function runCodexPrompt(params: {
         };
         if (event.type === "thread.started" && typeof event.thread_id === "string") {
           startedThreadId = event.thread_id;
+        }
+        if (
+          event.type === "item.completed" &&
+          event.item?.type === "reasoning" &&
+          typeof event.item.text === "string"
+        ) {
+          const summary = event.item.text.trim();
+          if (summary && !seenReasoningSummaries.has(summary)) {
+            seenReasoningSummaries.add(summary);
+            if (params.onReasoningSummary) {
+              reasoningDispatch = reasoningDispatch
+                .then(() => params.onReasoningSummary?.(summary))
+                .catch((err) => {
+                  logError(
+                    `[wechat-channel.ts][2026-03-23] Failed to forward reasoning summary for ${params.senderId}: ${String(err)}`,
+                  );
+                });
+            }
+          }
         }
         if (
           event.type === "item.completed" &&
@@ -1458,20 +1541,22 @@ async function runCodexPrompt(params: {
     child.on("close", (code) => {
       stdoutRl.close();
       stderrRl.close();
-      if (rejected) {
-        return;
-      }
-      if (code !== 0) {
-        reject(new Error(`codex exited with code ${code ?? "unknown"}`));
-        return;
-      }
-      if (!replyText.trim()) {
-        reject(new Error("codex completed without an agent reply"));
-        return;
-      }
-      resolve({
-        threadId: startedThreadId,
-        replyText,
+      void reasoningDispatch.finally(() => {
+        if (rejected) {
+          return;
+        }
+        if (code !== 0) {
+          reject(new Error(`codex exited with code ${code ?? "unknown"}`));
+          return;
+        }
+        if (!replyText.trim()) {
+          reject(new Error("codex completed without an agent reply"));
+          return;
+        }
+        resolve({
+          threadId: startedThreadId,
+          replyText,
+        });
       });
     });
   });
@@ -1559,6 +1644,9 @@ async function handleCommand(params: {
       return setThreadReasoningEffort(params.senderState, argText);
     case "/sb":
       return setThreadSandboxMode(params.senderState, argText);
+    case "/thinking":
+    case "/tg":
+      return setThreadThinkingMode(params.senderState, argText);
     case "/cfg":
       return formatThreadConfig(getActiveThread(params.senderState));
     case "/cm": {
@@ -1614,6 +1702,21 @@ async function handleUserMessage(params: {
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
+    onReasoningSummary:
+      thread.thinkingEnabled && params.contextToken
+        ? async (summary: string) => {
+            log(
+              `[wechat-channel.ts][2026-03-23] Forwarding reasoning summary to ${params.senderId}`,
+            );
+            await sendTextMessage(
+              params.account.baseUrl,
+              params.account.token,
+              params.senderId,
+              formatThinkingSummary(summary),
+              params.contextToken!,
+            );
+          }
+        : undefined,
   });
 
   if (run.threadId && run.threadId !== thread.threadId) {
@@ -1845,11 +1948,13 @@ export {
   formatThreadConfig,
   getActiveThread,
   handleCommand,
+  handleUserMessage,
   loadSessionStore,
   listThreads,
   normalizeSessionStore,
   normalizeReasoningEffort,
   normalizeSandboxMode,
+  processIncomingMessage,
   runCodexPrompt,
   setThreadSandboxMode,
   splitCliArgs,
