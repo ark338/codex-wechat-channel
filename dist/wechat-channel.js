@@ -38,6 +38,7 @@ var MSG_ITEM_TEXT = 1;
 var MSG_ITEM_VOICE = 3;
 var MSG_TYPE_BOT = 2;
 var MSG_STATE_FINISH = 2;
+var LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 function nowIso() {
   return new Date().toISOString();
 }
@@ -218,6 +219,44 @@ function formatUnixTimestamp(input) {
   }
   return;
 }
+function formatLocalTimestamp(input) {
+  const iso = formatUnixTimestamp(input);
+  if (!iso) {
+    return;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const formatted = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: LOCAL_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(date).replace(/\//g, "-");
+  return `${formatted} ${LOCAL_TIME_ZONE}`;
+}
+function formatDurationFromSeconds(input) {
+  if (typeof input !== "number" || !Number.isFinite(input) || input < 0) {
+    return;
+  }
+  const totalSeconds = Math.max(0, Math.floor(input));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor(totalSeconds % 3600 / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (hours > 0)
+    parts.push(`${hours}h`);
+  if (minutes > 0)
+    parts.push(`${minutes}m`);
+  if (seconds > 0 || !parts.length)
+    parts.push(`${seconds}s`);
+  return parts.join(" ");
+}
 function parseSandboxPolicy(raw) {
   if (!raw?.trim()) {
     return "(unknown)";
@@ -248,6 +287,81 @@ function summarizeCredits(raw) {
     return "available";
   }
   return;
+}
+function extractUsageLimitPayload(stderr) {
+  const cleaned = stripAnsi(stderr);
+  if (!cleaned.includes("usage_limit_reached")) {
+    return;
+  }
+  for (const line of cleaned.split(/\r?\n/)) {
+    if (!line.includes("usage_limit_reached")) {
+      continue;
+    }
+    const candidates = [];
+    const wrappedJson = line.match(/Some\("((?:\\.|[^"])*)"\)/);
+    if (wrappedJson) {
+      try {
+        candidates.push(JSON.parse(`"${wrappedJson[1]}"`));
+      } catch {}
+    }
+    const inlineJsonStart = line.indexOf('{"error"');
+    if (inlineJsonStart !== -1) {
+      candidates.push(line.slice(inlineJsonStart));
+    }
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed.error?.type === "usage_limit_reached") {
+          return parsed.error;
+        }
+      } catch {}
+    }
+  }
+  return;
+}
+function loadQuotaSnapshotForThread(threadId) {
+  if (!threadId) {
+    return;
+  }
+  const runtime = loadCodexRuntimeRow(threadId);
+  if (!runtime.row?.rollout_path) {
+    return;
+  }
+  return readLatestTokenSnapshot(runtime.row.rollout_path);
+}
+function buildCodexFailureMessage(params) {
+  const cleanedStderr = stripAnsi(params.stderr).trim();
+  const usageLimit = extractUsageLimitPayload(cleanedStderr);
+  if (usageLimit) {
+    const quotaSnapshot = loadQuotaSnapshotForThread(params.threadId);
+    const resetAt = formatLocalTimestamp(usageLimit.resets_at) ?? quotaSnapshot?.primaryResetAt ?? "(unknown)";
+    const waitFor = formatDurationFromSeconds(usageLimit.resets_in_seconds) ?? "(unknown)";
+    const lines = [
+      "Codex \u7528\u91CF\u9650\u989D\u5DF2\u89E6\u53D1\uFF0C\u672C\u6B21\u6267\u884C\u672A\u5B8C\u6210\uFF0C\u4F46\u5FAE\u4FE1\u6865\u63A5\u5668\u4ECD\u5728\u7EE7\u7EED\u8FD0\u884C\u3002",
+      `reason=${usageLimit.message || "usage_limit_reached"}`,
+      `plan=${usageLimit.plan_type ?? quotaSnapshot?.planType ?? "(unknown)"}`,
+      `reset=${resetAt}`,
+      `wait=${waitFor}`
+    ];
+    if (quotaSnapshot?.primaryUsedPercent !== undefined) {
+      lines.push(`quota_5h=${quotaSnapshot.primaryUsedPercent}% reset=${formatLocalTimestamp(quotaSnapshot.primaryResetAt) ?? resetAt}`);
+    }
+    if (quotaSnapshot?.secondaryUsedPercent !== undefined) {
+      lines.push(`quota_7d=${quotaSnapshot.secondaryUsedPercent}% reset=${formatLocalTimestamp(quotaSnapshot.secondaryResetAt) ?? "(unknown)"}`);
+    }
+    if (quotaSnapshot?.creditsSummary || quotaSnapshot?.planType) {
+      lines.push(`credits=${quotaSnapshot.creditsSummary ?? "(unknown)"} plan_snapshot=${quotaSnapshot.planType ?? "(unknown)"}`);
+    }
+    lines.push("\u989D\u5EA6\u6062\u590D\u540E\u76F4\u63A5\u91CD\u8BD5\u5373\u53EF\uFF1B\u4E5F\u53EF\u4EE5\u5148\u53D1\u9001 /i \u67E5\u770B\u5F53\u524D thread \u7684\u672C\u5730\u7528\u91CF\u5FEB\u7167\u3002");
+    return lines.join(`
+`);
+  }
+  const firstStderrLine = cleanedStderr.split(/\r?\n/).find((line) => line.trim());
+  if (firstStderrLine) {
+    return `Codex failed: exit=${params.code ?? "unknown"}
+stderr=${firstStderrLine}`;
+  }
+  return `codex exited with code ${params.code ?? "unknown"}`;
 }
 function getAllowedEffortsForModel(model) {
   const normalized = model.trim().toLowerCase();
@@ -1114,6 +1228,7 @@ async function runCodexPrompt(params) {
     let startedThreadId;
     let replyText = "";
     let rejected = false;
+    let stderr = "";
     let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set;
     let pendingAgentProgressMessage;
@@ -1169,6 +1284,8 @@ async function runCodexPrompt(params) {
     });
     stderrRl.on("line", (line) => {
       if (line.trim()) {
+        stderr += `${line}
+`;
         log(`[codex:${params.senderId}] ${line}`);
       }
     });
@@ -1184,7 +1301,11 @@ async function runCodexPrompt(params) {
           return;
         }
         if (code !== 0) {
-          reject(new Error(`codex exited with code ${code ?? "unknown"}`));
+          reject(new Error(buildCodexFailureMessage({
+            code,
+            stderr,
+            threadId: params.threadId ?? startedThreadId
+          })));
           return;
         }
         if (!replyText.trim()) {

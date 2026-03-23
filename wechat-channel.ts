@@ -187,12 +187,21 @@ interface CodexTokenSnapshot {
   planType?: string;
 }
 
+interface CodexUsageLimitPayload {
+  type?: string;
+  message?: string;
+  plan_type?: string | null;
+  resets_at?: number;
+  resets_in_seconds?: number;
+}
+
 // Message type constants.
 const MSG_TYPE_USER = 1;
 const MSG_ITEM_TEXT = 1;
 const MSG_ITEM_VOICE = 3;
 const MSG_TYPE_BOT = 2;
 const MSG_STATE_FINISH = 2;
+const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 // ── Utilities ───────────────────────────────────────────────────────────────
 
@@ -407,6 +416,45 @@ function formatUnixTimestamp(input: number | string | null | undefined): string 
   return undefined;
 }
 
+function formatLocalTimestamp(input: number | string | null | undefined): string | undefined {
+  const iso = formatUnixTimestamp(input);
+  if (!iso) {
+    return undefined;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const formatted = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: LOCAL_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  })
+    .format(date)
+    .replace(/\//g, "-");
+  return `${formatted} ${LOCAL_TIME_ZONE}`;
+}
+
+function formatDurationFromSeconds(input: number | null | undefined): string | undefined {
+  if (typeof input !== "number" || !Number.isFinite(input) || input < 0) {
+    return undefined;
+  }
+  const totalSeconds = Math.max(0, Math.floor(input));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  if (seconds > 0 || !parts.length) parts.push(`${seconds}s`);
+  return parts.join(" ");
+}
+
 function parseSandboxPolicy(raw: string | null | undefined): string {
   if (!raw?.trim()) {
     return "(unknown)";
@@ -444,6 +492,111 @@ function summarizeCredits(raw: unknown): string | undefined {
     return "available";
   }
   return undefined;
+}
+
+function extractUsageLimitPayload(stderr: string): CodexUsageLimitPayload | undefined {
+  const cleaned = stripAnsi(stderr);
+  if (!cleaned.includes("usage_limit_reached")) {
+    return undefined;
+  }
+
+  for (const line of cleaned.split(/\r?\n/)) {
+    if (!line.includes("usage_limit_reached")) {
+      continue;
+    }
+
+    const candidates: string[] = [];
+    const wrappedJson = line.match(/Some\("((?:\\.|[^"])*)"\)/);
+    if (wrappedJson) {
+      try {
+        candidates.push(JSON.parse(`"${wrappedJson[1]}"`) as string);
+      } catch {
+        // Ignore malformed wrapper.
+      }
+    }
+
+    const inlineJsonStart = line.indexOf('{"error"');
+    if (inlineJsonStart !== -1) {
+      candidates.push(line.slice(inlineJsonStart));
+    }
+
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate) as {
+          error?: CodexUsageLimitPayload;
+        };
+        if (parsed.error?.type === "usage_limit_reached") {
+          return parsed.error;
+        }
+      } catch {
+        // Ignore malformed JSON snippets.
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function loadQuotaSnapshotForThread(threadId?: string): CodexTokenSnapshot | undefined {
+  if (!threadId) {
+    return undefined;
+  }
+  const runtime = loadCodexRuntimeRow(threadId);
+  if (!runtime.row?.rollout_path) {
+    return undefined;
+  }
+  return readLatestTokenSnapshot(runtime.row.rollout_path);
+}
+
+function buildCodexFailureMessage(params: {
+  code: number | null;
+  stderr: string;
+  threadId?: string;
+}): string {
+  const cleanedStderr = stripAnsi(params.stderr).trim();
+  const usageLimit = extractUsageLimitPayload(cleanedStderr);
+
+  if (usageLimit) {
+    const quotaSnapshot = loadQuotaSnapshotForThread(params.threadId);
+    const resetAt =
+      formatLocalTimestamp(usageLimit.resets_at) ??
+      quotaSnapshot?.primaryResetAt ??
+      "(unknown)";
+    const waitFor =
+      formatDurationFromSeconds(usageLimit.resets_in_seconds) ?? "(unknown)";
+    const lines = [
+      "Codex 用量限额已触发，本次执行未完成，但微信桥接器仍在继续运行。",
+      `reason=${usageLimit.message || "usage_limit_reached"}`,
+      `plan=${usageLimit.plan_type ?? quotaSnapshot?.planType ?? "(unknown)"}`,
+      `reset=${resetAt}`,
+      `wait=${waitFor}`,
+    ];
+
+    if (quotaSnapshot?.primaryUsedPercent !== undefined) {
+      lines.push(
+        `quota_5h=${quotaSnapshot.primaryUsedPercent}% reset=${formatLocalTimestamp(quotaSnapshot.primaryResetAt) ?? resetAt}`,
+      );
+    }
+    if (quotaSnapshot?.secondaryUsedPercent !== undefined) {
+      lines.push(
+        `quota_7d=${quotaSnapshot.secondaryUsedPercent}% reset=${formatLocalTimestamp(quotaSnapshot.secondaryResetAt) ?? "(unknown)"}`,
+      );
+    }
+    if (quotaSnapshot?.creditsSummary || quotaSnapshot?.planType) {
+      lines.push(
+        `credits=${quotaSnapshot.creditsSummary ?? "(unknown)"} plan_snapshot=${quotaSnapshot.planType ?? "(unknown)"}`,
+      );
+    }
+
+    lines.push("额度恢复后直接重试即可；也可以先发送 /i 查看当前 thread 的本地用量快照。");
+    return lines.join("\n");
+  }
+
+  const firstStderrLine = cleanedStderr.split(/\r?\n/).find((line) => line.trim());
+  if (firstStderrLine) {
+    return `Codex failed: exit=${params.code ?? "unknown"}\nstderr=${firstStderrLine}`;
+  }
+  return `codex exited with code ${params.code ?? "unknown"}`;
 }
 
 function getAllowedEffortsForModel(model: string): ModelReasoningEffort[] | null {
@@ -1508,6 +1661,7 @@ async function runCodexPrompt(params: {
     let startedThreadId: string | undefined;
     let replyText = "";
     let rejected = false;
+    let stderr = "";
     let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
@@ -1594,6 +1748,7 @@ async function runCodexPrompt(params: {
     });
     stderrRl.on("line", (line) => {
       if (line.trim()) {
+        stderr += `${line}\n`;
         log(`[codex:${params.senderId}] ${line}`);
       }
     });
@@ -1611,7 +1766,15 @@ async function runCodexPrompt(params: {
           return;
         }
         if (code !== 0) {
-          reject(new Error(`codex exited with code ${code ?? "unknown"}`));
+          reject(
+            new Error(
+              buildCodexFailureMessage({
+                code,
+                stderr,
+                threadId: params.threadId ?? startedThreadId,
+              }),
+            ),
+          );
           return;
         }
         if (!replyText.trim()) {
