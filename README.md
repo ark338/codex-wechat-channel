@@ -110,58 +110,58 @@ npx wechat-codex-channel start
 
 这串动作分别在做：
 
-- `/h`：看帮助
-- `/i`：确认当前 active thread、模型、强度、sandbox、用量
-- `/n wechat_codex`：建一个本地 thread
-- `/cd ...`：把这个 thread 绑定到目标仓库目录
-- `/m gpt-5.4`：设置模型
-- `/e xh`：设置 reasoning effort 为 `xhigh`
-- `/sb ws`：把后续执行限制在 `workspace-write`
+- `/h`：`help`
+- `/i`：`info`，确认当前 active thread、模型、强度、sandbox、用量
+- `/n wechat_codex`：`new thread`，建一个本地 thread
+- `/cd ...`：`change directory`，把这个 thread 绑定到目标仓库目录
+- `/m gpt-5.4`：`model`，设置模型
+- `/e xh`：`effort`，设置 reasoning effort 为 `xhigh`
+- `/sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
 - 最后一条普通文本：真正发给 Codex
 
 ## 微信命令说明
 
 ### 线程与上下文
 
-- `/h`
+- `/h` (`help`)
   - 显示帮助
-- `/n <name>`
+- `/n <name>` (`new thread`)
   - 创建一个本地 thread 并切过去
-- `/th`
+- `/th` (`threads`)
   - 列出当前微信用户在这个控制器里的本地 thread
-- `/ct`
+- `/ct` (`codex threads`)
   - 列出本机 Codex 的全局 thread，并附带编号
-- `/sw <name|index|thread_id>`
+- `/sw <name|index|thread_id>` (`switch`)
   - 按本地 thread 名切换
   - 或按 `/ct` 的编号接入一个现成的 Codex thread
   - 或直接按 Codex thread id 接入
-- `/w`
+- `/w` (`where`)
   - 显示当前 active thread 的精简配置
-- `/i`
+- `/i` (`info`)
   - 显示当前 active thread 的详细信息
-- `/rs`
+- `/rs` (`reset`)
   - 清空当前 local thread 绑定的 Codex thread id
   - 下一条普通消息会新开一个 Codex thread
 
 ### 执行环境
 
-- `/cd <path>`
+- `/cd <path>` (`change directory`)
   - 设置当前 active thread 的 `cwd`
-- `/m <model|default>`
+- `/m <model|default>` (`model`)
   - 设置或清空当前 thread 的默认模型
-- `/e <n|min|l|m|h|xh|default>`
+- `/e <n|min|l|m|h|xh|default>` (`effort`)
   - 设置或清空当前 thread 的 reasoning effort
-- `/sb <ro|ws|dfa>`
+- `/sb <ro|ws|dfa>` (`sandbox`)
   - 设置当前 thread 的 sandbox
   - `ro` = `read-only`
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
-- `/cfg`
+- `/cfg` (`config`)
   - 查看当前 thread 的执行配置
 
 ### 原生 CLI 桥接
 
-- `/cm <raw codex args>`
+- `/cm <raw codex args>` (`codex command`)
   - 直接在当前 `cwd` 下执行 `codex <args>`
 
 例子：

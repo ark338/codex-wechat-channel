@@ -30,6 +30,7 @@
 - Verified that current Codex CLI `exec --json` does not expose a machine-readable approval callback path for WeChat approve/reject commands; documented that limit instead of faking interactive approval support.
 - Top-level `codex -s ... exec` was ignored by the local CLI, so the controller now passes sandbox mode in the `codex exec -s ...` position that Codex actually honors.
 - Rewrote the README to explicitly state that `main` is now Codex-only, document the end-to-end setup flow, explain local-vs-global thread behavior, and capture the current operational limits around approvals and raw `/cm` usage.
+- Updated `/h` and the README to spell out the meaning of each short command, for example `/n` = `new thread` and `/cm` = `codex command`.
 
 ### Verification
 - `npm run build`
