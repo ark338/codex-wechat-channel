@@ -19,7 +19,7 @@
 - 让一个微信用户维护多个本地 thread
 - 切换到已有的 Codex 全局 thread
 - 给不同 thread 配置不同的 `cwd / model / effort / sandbox`
-- 按 thread 决定是否把 Codex 的 reasoning summary 发到微信
+- 按 thread 决定是否把 Codex 的 reasoning summary 和执行过程发到微信
 - 查看当前 thread 的本地运行信息、累计用量和限额快照
 
 它**不**是 Codex App 的完整 UI 复刻，没有图形化 diff、文件树、审批按钮或多标签页面。
@@ -119,7 +119,7 @@ npx wechat-codex-channel start
 - `/m gpt-5.4`：`model`，设置模型
 - `/e xh`：`effort`，设置 reasoning effort 为 `xhigh`
 - `/sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
-- `/tg on`：`thinking`，打开 reasoning summary 转发
+- `/tg on`：`thinking`，打开 reasoning summary 和执行过程转发
 - 最后一条普通文本：真正发给 Codex
 
 ## 微信命令说明
@@ -160,8 +160,10 @@ npx wechat-codex-channel start
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
 - `/tg <on|off>` (`thinking`)
-  - 打开或关闭当前 thread 的 reasoning summary 转发
-  - 只有当 Codex 这轮真的产生了 `reasoning` 事件时，微信里才会收到思考摘要
+  - 打开或关闭当前 thread 的 reasoning summary 和执行过程转发
+  - 可能转发的内容包括：思考摘要、执行中的命令、命令结果、任务中的中间过程播报
+  - 只有当 Codex 这轮真的产生了对应事件时，微信里才会收到这些中间消息
+  - 这不是 1:1 复刻桌面端 UI 提示；控制器只转发 `codex exec --json` 实际发出的结构化事件
 - `/cfg` (`config`)
   - 查看当前 thread 的执行配置
 
@@ -268,9 +270,17 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 - `/tg` 也是**线程级持久设置**
 - 不是只对下一条消息生效
 
-如果 `/tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的 `reasoning` 事件以“思考摘要”消息发到微信。
+如果 `/tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的中间事件发到微信。
 
-这点要注意：不是每一轮都一定有思考摘要。是否出现，取决于 Codex 这一轮是否真的发出了 `reasoning` item。
+当前会转发的主要类型是：
+
+- `reasoning` item
+- `command_execution` started / completed
+- 任务过程中的中间 `agent_message`
+
+这点要注意：不是每一轮都一定有这些中间消息。是否出现，取决于 Codex 这一轮是否真的发出了对应事件。
+
+这也意味着，微信里现在看到的是“基于 Codex CLI 事件流的过程播报”，不是桌面端 UI 所有提示的逐字复刻。例如 “已编辑某文件 +4 -0” 这类桌面端专用提示，只有在 CLI 真正发出等价事件时才可能被桥接出来。
 
 ## 关于审批
 

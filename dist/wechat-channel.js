@@ -460,7 +460,7 @@ function helpText() {
     "/m <model|default> (model) - set or clear the active thread default model",
     "/e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "/sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "/tg <on|off> (thinking) - turn reasoning summaries to WeChat on or off for the active thread",
+    "/tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
     "/cfg (config) - show the active thread execution config",
     "/rs (reset) - clear the Codex thread id for the active thread",
     "/cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
@@ -481,8 +481,8 @@ function helpText() {
     "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
-    "If /tg is on, reasoning summaries are forwarded to WeChat before the final answer.",
-    "A reasoning summary is sent only when Codex emits a reasoning item for that turn."
+    "If /tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
+    "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn."
   ].join(`
 `);
 }
@@ -684,10 +684,10 @@ function setThreadThinkingMode(senderState, toggleArg) {
   thread.thinkingEnabled = normalized;
   thread.updatedAt = nowIso();
   senderState.updatedAt = nowIso();
-  log(`[wechat-channel.ts][2026-03-23] Updated thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}`);
+  log(`[wechat-channel.ts][2026-03-23] Updated thinking/progress forwarding for thread "${thread.name}" to ${normalized ? "on" : "off"}`);
   return [
-    `Set thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
-    normalized ? "Reasoning summaries will be forwarded to WeChat before the final answer." : "Only the final answer will be sent to WeChat."
+    `Set thinking/progress updates for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
+    normalized ? "Reasoning summaries and execution progress will be forwarded to WeChat before the final answer." : "Only the final answer will be sent to WeChat."
   ].join(`
 `);
 }
@@ -851,6 +851,34 @@ function formatThinkingSummary(text) {
 ...(truncated)` : normalized;
   return `\u601D\u8003\u6458\u8981:
 ${body}`;
+}
+function truncateWechatText(text, maxLength = 1200) {
+  const normalized = text.trim();
+  if (!normalized)
+    return normalized;
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}
+...(truncated)` : normalized;
+}
+function formatProgressMessage(text) {
+  return `\u6267\u884C\u8FDB\u5EA6:
+${truncateWechatText(text)}`;
+}
+function formatCommandStarted(command) {
+  return `\u6267\u884C\u547D\u4EE4:
+${truncateWechatText(command, 600)}`;
+}
+function formatCommandCompleted(item) {
+  const lines = [
+    `\u547D\u4EE4\u5B8C\u6210: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
+    truncateWechatText(item.command || "(unknown command)", 600)
+  ];
+  const output = truncateWechatText(item.aggregated_output || "");
+  if (output) {
+    lines.push("\u8F93\u51FA:");
+    lines.push(output);
+  }
+  return lines.join(`
+`);
 }
 async function runRawCodexCommand(params) {
   let parsedArgs;
@@ -1086,8 +1114,17 @@ async function runCodexPrompt(params) {
     let startedThreadId;
     let replyText = "";
     let rejected = false;
-    let reasoningDispatch = Promise.resolve();
+    let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set;
+    let pendingAgentProgressMessage;
+    const queueProgressMessage = (message) => {
+      if (!params.onProgressMessage || !message.trim()) {
+        return;
+      }
+      progressDispatch = progressDispatch.then(() => params.onProgressMessage?.(message)).catch((err) => {
+        logError(`[wechat-channel.ts][2026-03-23] Failed to forward progress update for ${params.senderId}: ${String(err)}`);
+      });
+    };
     const stdoutRl = readline.createInterface({
       input: child.stdout,
       crlfDelay: Infinity
@@ -1100,19 +1137,27 @@ async function runCodexPrompt(params) {
         if (event.type === "thread.started" && typeof event.thread_id === "string") {
           startedThreadId = event.thread_id;
         }
+        if (event.type === "item.started" && event.item?.type === "command_execution" && typeof event.item.command === "string") {
+          queueProgressMessage(formatCommandStarted(event.item.command));
+        }
         if (event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
           const summary = event.item.text.trim();
           if (summary && !seenReasoningSummaries.has(summary)) {
             seenReasoningSummaries.add(summary);
-            if (params.onReasoningSummary) {
-              reasoningDispatch = reasoningDispatch.then(() => params.onReasoningSummary?.(summary)).catch((err) => {
-                logError(`[wechat-channel.ts][2026-03-23] Failed to forward reasoning summary for ${params.senderId}: ${String(err)}`);
-              });
-            }
+            queueProgressMessage(formatThinkingSummary(summary));
           }
         }
+        if (event.type === "item.completed" && event.item?.type === "command_execution") {
+          queueProgressMessage(formatCommandCompleted(event.item));
+        }
         if (event.type === "item.completed" && event.item && typeof event.item.text === "string" && (event.item.type === "agent_message" || event.item.type?.endsWith("_message") === true)) {
+          const nextText = event.item.text.trim();
+          if (pendingAgentProgressMessage && pendingAgentProgressMessage !== nextText) {
+            queueProgressMessage(formatProgressMessage(pendingAgentProgressMessage));
+          }
+          pendingAgentProgressMessage = nextText;
           replyText = event.item.text;
+          return;
         }
       } catch {
         log(`[codex:${params.senderId}] ${line}`);
@@ -1134,7 +1179,7 @@ async function runCodexPrompt(params) {
     child.on("close", (code) => {
       stdoutRl.close();
       stderrRl.close();
-      reasoningDispatch.finally(() => {
+      progressDispatch.finally(() => {
         if (rejected) {
           return;
         }
@@ -1275,9 +1320,9 @@ async function handleUserMessage(params) {
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
-    onReasoningSummary: thread.thinkingEnabled && params.contextToken ? async (summary) => {
-      log(`[wechat-channel.ts][2026-03-23] Forwarding reasoning summary to ${params.senderId}`);
-      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, formatThinkingSummary(summary), params.contextToken);
+    onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
+      log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
+      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken);
     } : undefined
   });
   if (run.threadId && run.threadId !== thread.threadId) {

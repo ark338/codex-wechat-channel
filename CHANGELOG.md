@@ -32,6 +32,8 @@
 - Rewrote the README to explicitly state that `main` is now Codex-only, document the end-to-end setup flow, explain local-vs-global thread behavior, and capture the current operational limits around approvals and raw `/cm` usage.
 - Updated `/h` and the README to spell out the meaning of each short command, for example `/n` = `new thread` and `/cm` = `codex command`.
 - Added `/tg <on|off>` so a thread can forward Codex reasoning summaries to WeChat as intermediate messages before the final answer.
+- Expanded `/tg` from reasoning-only forwarding to a broader execution-process stream: reasoning summaries, command execution start/completion, and intermediate progress messages.
+- Tightened the `/tg` progress buffering logic so an `agent_message` is only forwarded as progress after a later distinct `agent_message` arrives, which avoids treating the final answer itself as a progress update.
 
 ### Verification
 - `npm run build`
@@ -45,7 +47,9 @@
 - Real Codex CLI validation that `codex exec -s <sandbox> --json ...` is honored, including the `resume` path used by the controller
 - Local validation of `/i` against the operator's `~/.codex/state_5.sqlite` and rollout logs
 - Fake-Codex smoke test for `/tg on`, `thinking=on`, and forwarding a reasoning summary before the final answer
+- Fake-Codex smoke test for `/tg on`, `thinking=on`, and forwarding reasoning summaries, intermediate progress messages, plus command execution start/completion before the final answer
 - Real Codex CLI validation that some `codex exec --json` turns emit `item.type = "reasoning"` summaries that the bridge can forward
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
+- Re-run the broader real-Codex progress-stream smoke test after the local Codex usage limit resets; one additional retest on 2026-03-23 hit `usage_limit_reached` (`429`).

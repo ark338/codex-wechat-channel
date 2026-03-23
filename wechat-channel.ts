@@ -693,7 +693,7 @@ function helpText(): string {
     "/m <model|default> (model) - set or clear the active thread default model",
     "/e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "/sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "/tg <on|off> (thinking) - turn reasoning summaries to WeChat on or off for the active thread",
+    "/tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
     "/cfg (config) - show the active thread execution config",
     "/rs (reset) - clear the Codex thread id for the active thread",
     "/cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
@@ -714,8 +714,8 @@ function helpText(): string {
     "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
-    "If /tg is on, reasoning summaries are forwarded to WeChat before the final answer.",
-    "A reasoning summary is sent only when Codex emits a reasoning item for that turn.",
+    "If /tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
+    "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn.",
   ].join("\n");
 }
 
@@ -962,12 +962,12 @@ function setThreadThinkingMode(senderState: SenderState, toggleArg: string): str
   thread.updatedAt = nowIso();
   senderState.updatedAt = nowIso();
   log(
-    `[wechat-channel.ts][2026-03-23] Updated thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}`,
+    `[wechat-channel.ts][2026-03-23] Updated thinking/progress forwarding for thread "${thread.name}" to ${normalized ? "on" : "off"}`,
   );
   return [
-    `Set thinking summaries for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
+    `Set thinking/progress updates for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
     normalized
-      ? "Reasoning summaries will be forwarded to WeChat before the final answer."
+      ? "Reasoning summaries and execution progress will be forwarded to WeChat before the final answer."
       : "Only the final answer will be sent to WeChat.",
   ].join("\n");
 }
@@ -1181,6 +1181,42 @@ function formatThinkingSummary(text: string): string {
   const body =
     normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
   return `思考摘要:\n${body}`;
+}
+
+function truncateWechatText(text: string, maxLength = 1200): string {
+  const normalized = text.trim();
+  if (!normalized) return normalized;
+  return normalized.length > maxLength
+    ? `${normalized.slice(0, maxLength)}\n...(truncated)`
+    : normalized;
+}
+
+function formatProgressMessage(text: string): string {
+  return `执行进度:\n${truncateWechatText(text)}`;
+}
+
+function formatCommandStarted(command: string): string {
+  return `执行命令:\n${truncateWechatText(command, 600)}`;
+}
+
+function formatCommandCompleted(item: {
+  command?: string;
+  aggregated_output?: string;
+  exit_code?: number | null;
+  status?: string;
+}): string {
+  const lines = [
+    `命令完成: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
+    truncateWechatText(item.command || "(unknown command)", 600),
+  ];
+
+  const output = truncateWechatText(item.aggregated_output || "");
+  if (output) {
+    lines.push("输出:");
+    lines.push(output);
+  }
+
+  return lines.join("\n");
 }
 
 async function runRawCodexCommand(params: {
@@ -1448,7 +1484,7 @@ async function runCodexPrompt(params: {
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
   sandboxMode: SandboxMode;
-  onReasoningSummary?: (summary: string) => Promise<void>;
+  onProgressMessage?: (message: string) => Promise<void>;
 }): Promise<CodexRunResult> {
   const execArgs = ["exec", "--json", "-s", params.sandboxMode, "-C", params.cwd];
   if (params.model) {
@@ -1472,8 +1508,22 @@ async function runCodexPrompt(params: {
     let startedThreadId: string | undefined;
     let replyText = "";
     let rejected = false;
-    let reasoningDispatch = Promise.resolve();
+    let progressDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set<string>();
+    let pendingAgentProgressMessage: string | undefined;
+
+    const queueProgressMessage = (message: string) => {
+      if (!params.onProgressMessage || !message.trim()) {
+        return;
+      }
+      progressDispatch = progressDispatch
+        .then(() => params.onProgressMessage?.(message))
+        .catch((err) => {
+          logError(
+            `[wechat-channel.ts][2026-03-23] Failed to forward progress update for ${params.senderId}: ${String(err)}`,
+          );
+        });
+    };
 
     const stdoutRl = readline.createInterface({
       input: child.stdout,
@@ -1485,10 +1535,24 @@ async function runCodexPrompt(params: {
         const event = JSON.parse(line) as {
           type?: string;
           thread_id?: string;
-          item?: { type?: string; text?: string };
+          item?: {
+            type?: string;
+            text?: string;
+            command?: string;
+            aggregated_output?: string;
+            exit_code?: number | null;
+            status?: string;
+          };
         };
         if (event.type === "thread.started" && typeof event.thread_id === "string") {
           startedThreadId = event.thread_id;
+        }
+        if (
+          event.type === "item.started" &&
+          event.item?.type === "command_execution" &&
+          typeof event.item.command === "string"
+        ) {
+          queueProgressMessage(formatCommandStarted(event.item.command));
         }
         if (
           event.type === "item.completed" &&
@@ -1498,16 +1562,11 @@ async function runCodexPrompt(params: {
           const summary = event.item.text.trim();
           if (summary && !seenReasoningSummaries.has(summary)) {
             seenReasoningSummaries.add(summary);
-            if (params.onReasoningSummary) {
-              reasoningDispatch = reasoningDispatch
-                .then(() => params.onReasoningSummary?.(summary))
-                .catch((err) => {
-                  logError(
-                    `[wechat-channel.ts][2026-03-23] Failed to forward reasoning summary for ${params.senderId}: ${String(err)}`,
-                  );
-                });
-            }
+            queueProgressMessage(formatThinkingSummary(summary));
           }
+        }
+        if (event.type === "item.completed" && event.item?.type === "command_execution") {
+          queueProgressMessage(formatCommandCompleted(event.item));
         }
         if (
           event.type === "item.completed" &&
@@ -1516,7 +1575,13 @@ async function runCodexPrompt(params: {
           (event.item.type === "agent_message" ||
             event.item.type?.endsWith("_message") === true)
         ) {
+          const nextText = event.item.text.trim();
+          if (pendingAgentProgressMessage && pendingAgentProgressMessage !== nextText) {
+            queueProgressMessage(formatProgressMessage(pendingAgentProgressMessage));
+          }
+          pendingAgentProgressMessage = nextText;
           replyText = event.item.text;
+          return;
         }
       } catch {
         log(`[codex:${params.senderId}] ${line}`);
@@ -1541,7 +1606,7 @@ async function runCodexPrompt(params: {
     child.on("close", (code) => {
       stdoutRl.close();
       stderrRl.close();
-      void reasoningDispatch.finally(() => {
+      void progressDispatch.finally(() => {
         if (rejected) {
           return;
         }
@@ -1702,17 +1767,17 @@ async function handleUserMessage(params: {
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
-    onReasoningSummary:
+    onProgressMessage:
       thread.thinkingEnabled && params.contextToken
-        ? async (summary: string) => {
+        ? async (message: string) => {
             log(
-              `[wechat-channel.ts][2026-03-23] Forwarding reasoning summary to ${params.senderId}`,
+              `[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`,
             );
             await sendTextMessage(
               params.account.baseUrl,
               params.account.token,
               params.senderId,
-              formatThinkingSummary(summary),
+              message,
               params.contextToken!,
             );
           }
