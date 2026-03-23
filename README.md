@@ -1,79 +1,339 @@
 # WeChat Codex Channel
 
-将微信消息桥接到本机运行的 Codex CLI，会话和 thread 都保存在本地。
+把微信消息桥接到本机运行的 Codex CLI，让微信变成一个可切换 thread 的 Codex 控制台。
 
-它的目标不是复刻 Claude Code Channels，而是把微信变成一个可切换 thread 的 Codex 控制台。
+## 当前状态
+
+这个项目的 `main` 分支现在是 **Codex-only**。
+
+- 当前支持：本机 `codex` CLI
+- 当前不支持：Claude Code Channels / `claude --dangerously-load-development-channels ...`
+
+也就是说，这个仓库已经不是原来的 Claude Code WeChat Channel 了，而是一个微信到 Codex CLI 的桥接器。
+
+如果你一定要继续使用旧的 Claude 方案，需要回到 `e2b969e` 之前的历史版本。
+
+## 它能做什么
+
+- 在微信里给本机 Codex 发普通文本任务
+- 让一个微信用户维护多个本地 thread
+- 切换到已有的 Codex 全局 thread
+- 给不同 thread 配置不同的 `cwd / model / effort / sandbox`
+- 查看当前 thread 的本地运行信息、累计用量和限额快照
+
+它**不**是 Codex App 的完整 UI 复刻，没有图形化 diff、文件树、审批按钮或多标签页面。
 
 ## 工作原理
 
 ```text
-微信 (iOS) -> WeChat ClawBot -> ilink API -> 本地 wechat-codex 控制台 -> Codex CLI thread
+微信 (iOS) -> WeChat ClawBot -> ilink API -> 本地 wechat-codex controller -> Codex CLI
+```
+
+普通消息流：
+
+```text
+微信消息 -> 当前 active local thread -> codex exec / codex exec resume -> 微信回复
 ```
 
 ## 前置要求
 
-- [Node.js](https://nodejs.org) >= 18（或 [Bun](https://bun.sh) >= 1.0）
-- 本机可执行的 [Codex CLI](https://developers.openai.com/)（`codex` 命令在 `PATH` 中）
-- 微信 iOS 最新版（需支持 ClawBot 插件）
+- [Node.js](https://nodejs.org) >= 18
+- 本机能直接执行 `codex`
+- 微信 iOS 客户端，且可使用 ClawBot / iLink 能力
 
-## 快速开始
+建议先在终端确认：
 
-### 1. 微信扫码登录
+```bash
+node -v
+codex --version
+```
+
+如果 `codex` 不在 `PATH` 里，这个桥接器不会工作。
+
+## 安装与启动
+
+### 1. 克隆仓库
+
+```bash
+git clone git@github.com:Johnixr/claude-code-wechat-channel.git
+cd claude-code-wechat-channel
+```
+
+### 2. 微信扫码登录
 
 ```bash
 npx wechat-codex-channel setup
 ```
 
-终端会显示二维码，用微信扫描并确认。凭据保存到 `~/.codex/wechat/account.json`。
+终端会显示二维码。用微信扫码确认后，凭据会保存到：
 
-### 2. 启动本地 Codex 控制台
+```text
+~/.codex/wechat/account.json
+```
+
+兼容说明：
+
+- 如果旧的 Claude 版本已经登录过，程序也会兼容读取：
+  - `~/.claude/channels/wechat/account.json`
+
+### 3. 在目标仓库目录启动
+
+最重要的一点：**在哪个目录执行 `start`，默认 thread 的 `cwd` 就是哪个目录。**
+
+如果你想让 Codex 默认操作某个代码仓库，应该这样启动：
+
+```bash
+cd /path/to/your/repo
+npx wechat-codex-channel start
+```
+
+如果你是在别的目录启动的，也可以在微信里再改：
+
+```text
+/cd /path/to/your/repo
+```
+
+## 首次使用建议
+
+启动后，建议先在微信里按这个顺序试：
+
+```text
+/h
+/i
+/n wechat_codex
+/cd /path/to/your/repo
+/m gpt-5.4
+/e xh
+/sb ws
+帮我看看这个仓库现在有几个文件
+```
+
+这串动作分别在做：
+
+- `/h`：看帮助
+- `/i`：确认当前 active thread、模型、强度、sandbox、用量
+- `/n wechat_codex`：建一个本地 thread
+- `/cd ...`：把这个 thread 绑定到目标仓库目录
+- `/m gpt-5.4`：设置模型
+- `/e xh`：设置 reasoning effort 为 `xhigh`
+- `/sb ws`：把后续执行限制在 `workspace-write`
+- 最后一条普通文本：真正发给 Codex
+
+## 微信命令说明
+
+### 线程与上下文
+
+- `/h`
+  - 显示帮助
+- `/n <name>`
+  - 创建一个本地 thread 并切过去
+- `/th`
+  - 列出当前微信用户在这个控制器里的本地 thread
+- `/ct`
+  - 列出本机 Codex 的全局 thread，并附带编号
+- `/sw <name|index|thread_id>`
+  - 按本地 thread 名切换
+  - 或按 `/ct` 的编号接入一个现成的 Codex thread
+  - 或直接按 Codex thread id 接入
+- `/w`
+  - 显示当前 active thread 的精简配置
+- `/i`
+  - 显示当前 active thread 的详细信息
+- `/rs`
+  - 清空当前 local thread 绑定的 Codex thread id
+  - 下一条普通消息会新开一个 Codex thread
+
+### 执行环境
+
+- `/cd <path>`
+  - 设置当前 active thread 的 `cwd`
+- `/m <model|default>`
+  - 设置或清空当前 thread 的默认模型
+- `/e <n|min|l|m|h|xh|default>`
+  - 设置或清空当前 thread 的 reasoning effort
+- `/sb <ro|ws|dfa>`
+  - 设置当前 thread 的 sandbox
+  - `ro` = `read-only`
+  - `ws` = `workspace-write`
+  - `dfa` = `danger-full-access`
+- `/cfg`
+  - 查看当前 thread 的执行配置
+
+### 原生 CLI 桥接
+
+- `/cm <raw codex args>`
+  - 直接在当前 `cwd` 下执行 `codex <args>`
+
+例子：
+
+```text
+/cm review --uncommitted
+/cm features
+/cm help resume
+```
+
+风险说明：
+
+- `/cm` 只适合低频管理或调试
+- 交互式命令可能卡住、超时或表现与 TUI 不一致
+- 有副作用的命令会真的执行
+
+## `/w` 和 `/i` 的区别
+
+`/w` 是精简版，适合快速看当前 thread：
+
+```text
+active=wechat_codex
+cwd=/path/to/repo
+thread=019d...
+model=gpt-5.4
+effort=xhigh
+sandbox=workspace-write
+```
+
+`/i` 是详细版，除了上面的本地配置，还会补这些信息：
+
+- 当前绑定的 Codex thread id
+- Codex 本地状态库里的 `title / model / effort / approval / sandbox`
+- 累计 `tokens_used`
+- 最近一次 turn 的 token 用量
+- 本地 rollout log 里记录到的 quota 快照
+- CLI 版本
+
+这些信息来自本机本地文件：
+
+- `~/.codex/state_5.sqlite`
+- `~/.codex/session_index.jsonl`
+- `~/.codex/sessions/.../rollout-*.jsonl`
+
+## 本地 thread 和 Codex 全局 thread 的区别
+
+这个项目里有两层 thread：
+
+### 1. 本地 thread
+
+保存在：
+
+```text
+~/.codex/wechat/sessions.json
+```
+
+它保存的是微信控制器自己的状态，例如：
+
+- 本地 thread 名
+- 当前 `cwd`
+- 绑定的 Codex `thread_id`
+- 默认 `model`
+- 默认 `effort`
+- 默认 `sandbox`
+
+### 2. Codex 全局 thread
+
+这是 Codex CLI 自己维护的 thread，索引在：
+
+```text
+~/.codex/session_index.jsonl
+```
+
+`/ct` 列的是这一层。
+
+`/sw 13` 的意思是：把 `/ct` 里第 13 个 Codex 全局 thread 接到当前微信控制器里。
+
+## 模型、强度、sandbox 如何生效
+
+当你在微信里发一条普通文本时，控制器会按当前 thread 的配置执行：
+
+```text
+codex exec -s <sandbox> --json -C <cwd> -m <model> -c model_reasoning_effort="..." <prompt>
+```
+
+如果当前 thread 已经绑定了 `thread_id`，则会走：
+
+```text
+codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
+```
+
+这意味着：
+
+- `/m`、`/e`、`/sb` 是**线程级持久设置**
+- 不是只对下一条消息生效
+
+## 关于审批
+
+当前这条桥接链路**不支持**“模型执行到一半，再在微信里发一条命令 approve/reject”。
+
+原因不是这里没做，而是当前本机 Codex CLI 的 `exec --json` 没有提供一条稳定的、可机器消费的审批事件流，也没有后续 `approve/reject` 命令可以接管。
+
+目前最接近的替代方式是：
+
+- 先用 `/sb ro` 限制成只读
+- 或用 `/sb ws` 允许工作区写入
+- 或在你明确接受风险时用 `/sb dfa`
+
+## 持久化文件
+
+- 微信登录凭据
+  - `~/.codex/wechat/account.json`
+- 微信控制器本地 thread 状态
+  - `~/.codex/wechat/sessions.json`
+- 长轮询同步游标
+  - `~/.codex/wechat/sync_buf.txt`
+- Codex 全局 thread 索引
+  - `~/.codex/session_index.jsonl`
+- Codex 运行状态库
+  - `~/.codex/state_5.sqlite`
+
+## 常见问题
+
+### 1. `/th` 里看到的目录不对
+
+说明你在错误的目录启动了 `npx wechat-codex-channel start`，或者还没对当前 thread 执行 `/cd`。
+
+### 2. `/th` 里显示 `thread=pending`
+
+这是正常的。表示这个本地 thread 还没真正跑过一次 Codex。发一条普通文本后才会得到真实的 Codex `thread_id`。
+
+### 3. `/ct` 能看到全局 thread，但 `/sw 13` 后上下文不对
+
+因为接入全局 Codex thread 时，本地 `cwd` 会沿用当前 active thread 的 `cwd`。如果仓库目录不对，接着发：
+
+```text
+/cd /path/to/the/right/repo
+```
+
+### 4. 更新代码后微信里还是旧命令
+
+因为你还在跑旧进程。需要重启：
 
 ```bash
 npx wechat-codex-channel start
 ```
 
-启动后，微信消息会进入当前 sender 的 active thread。thread registry 保存在 `~/.codex/wechat/sessions.json`。
+### 5. `/cm` 失败了
 
-## 微信里可用的命令
+优先检查：
 
-- `/h`：显示详细帮助
-- `/n <name>`：创建并切换到新 thread
-- `/sw <name|index|thread_id>`：切换本地 thread，或按编号 / thread_id 接入一个 Codex 全局 thread
-- `/th`：列出当前微信用户在本控制器里的 local thread
-- `/ct`：按编号列出本机 Codex 全局已有 thread
-- `/w`：显示当前 active thread、cwd、Codex thread id、model、effort、sandbox
-- `/i`：显示当前 active thread 的运行态信息，包括本地配置、Codex thread 元数据、累计用量、最近一次 token 统计和本地限额快照
-- `/cd <path>`：修改 active thread 的工作目录
-- `/m <model|default>`：设置或清空当前 thread 的默认模型
-- `/e <n|min|l|m|h|xh|default>`：设置或清空当前 thread 的 reasoning effort
-- `/sb <ro|ws|dfa>`：设置当前 thread 后续运行的 sandbox
-- `/cfg`：显示当前 thread 的执行配置
-- `/rs`：清空 active thread 的 Codex thread id，下条普通消息会新开 Codex thread
-- `/cm <raw codex args>`：执行原生 Codex CLI 参数桥接
+- 这个命令是否本来就依赖交互式 TUI
+- 当前 `cwd` 是否正确
+- 参数是否被手机输入法替换成了中文引号
 
-`/cm` 只适合低频管理/调试。它会直接运行 `codex <args>`，交互式命令、长时间运行命令或高风险命令可能失败、超时或产生副作用。
+## 运行与验证
 
-当前这条桥接链路**不支持**“模型执行到一半再通过微信 approve/reject 一次操作”。本地 Codex CLI 的 `exec --json` 没有提供可桥接的审批事件流。最接近的替代方案是预先用 `/sb` 把 thread 切到 `read-only`、`workspace-write` 或 `danger-full-access`。
+推荐的基础验证流程：
 
-普通文本消息会直接发送给 active thread 对应的 Codex CLI session，并自动继承当前 thread 的 `model`、`reasoning effort` 和 `sandbox` 设置。
+1. 在目标仓库目录执行 `npx wechat-codex-channel start`
+2. 微信里发送 `/h`
+3. 发送 `/i`
+4. 发送 `/n test_thread`
+5. 发送 `/cd /path/to/repo`
+6. 发送 `/m gpt-5.4`
+7. 发送 `/e xh`
+8. 发送 `/sb ws`
+9. 发送一条普通文本任务
+10. 发送 `/ct`
+11. 再试 `/sw <index>`
 
-## 技术细节
-
-- **消息接收**: 通过 `ilink/bot/getupdates` 长轮询获取微信消息
-- **消息发送**: 通过 `ilink/bot/sendmessage` 发送回复
-- **认证**: 使用 `ilink/bot/get_bot_qrcode` QR 码登录获取 Bearer Token
-- **Codex 运行**: 首条消息使用 `codex exec --json` 创建 thread，后续消息使用 `codex exec resume <thread_id> --json`
-- **持久化**:
-  - 账号: `~/.codex/wechat/account.json`
-  - thread registry: `~/.codex/wechat/sessions.json`
-  - long-poll sync state: `~/.codex/wechat/sync_buf.txt`
-
-## 注意事项
-
-- 每个微信 sender 都有独立 thread registry
-- 同一 sender 的 Codex 请求会串行执行，避免上下文打乱
-- `/cwd` 和普通消息都会作用在 active thread 的 cwd 上
-- 旧账号文件 `~/.claude/channels/wechat/account.json` 会被兼容读取，并在需要时迁移到新路径
+如果这些都正常，这个桥就基本可用了。
 
 ## License
 
