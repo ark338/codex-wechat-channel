@@ -1,10 +1,10 @@
 {
-  "name": "claude-code-wechat-channel",
+  "name": "wechat-codex-channel",
   "version": "0.2.0",
-  "description": "Claude Code Channel plugin for WeChat — bridge WeChat messages into Claude Code sessions via the official ilink API",
+  "description": "WeChat controller for a local Codex CLI session — bridge WeChat messages into Codex threads via the official ilink API",
   "type": "module",
   "bin": {
-    "claude-code-wechat-channel": "./cli.mjs"
+    "wechat-codex-channel": "./cli.mjs"
   },
   "files": [
     "cli.mjs",
@@ -13,7 +13,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "bun build wechat-channel.ts --target node --outfile dist/wechat-channel.js && bun build setup.ts --target node --outfile dist/setup.js",
+    "build": "npx --yes bun build wechat-channel.ts --target node --outfile dist/wechat-channel.js && npx --yes bun build setup.ts --target node --outfile dist/setup.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
@@ -32,11 +32,10 @@
     "url": "https://github.com/Johnixr/claude-code-wechat-channel.git"
   },
   "keywords": [
-    "claude-code",
+    "codex",
     "wechat",
-    "mcp",
-    "channel",
     "clawbot",
-    "ai-agent"
+    "ai-agent",
+    "controller"
   ]
 }

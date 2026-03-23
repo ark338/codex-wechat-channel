@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 /**
- * WeChat Channel Setup — standalone QR login tool.
+ * WeChat Codex Setup — standalone QR login tool.
  *
- * Run this BEFORE starting the channel to authenticate with WeChat:
- *   bun setup.ts
+ * Run this BEFORE starting the controller to authenticate with WeChat:
+ *   npx wechat-codex-channel setup
  *
- * Credentials are saved to ~/.claude/channels/wechat/account.json.
- * The channel server reads them at startup.
+ * Credentials are saved to ~/.codex/wechat/account.json.
+ * The controller reads them at startup.
  */
 
 import crypto from "node:crypto";
@@ -15,13 +15,19 @@ import path from "node:path";
 
 const DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
 const BOT_TYPE = "3";
-const CREDENTIALS_DIR = path.join(
+const STORAGE_DIR = path.join(
+  process.env.HOME || "~",
+  ".codex",
+  "wechat",
+);
+const CREDENTIALS_FILE = path.join(STORAGE_DIR, "account.json");
+const LEGACY_CREDENTIALS_FILE = path.join(
   process.env.HOME || "~",
   ".claude",
   "channels",
   "wechat",
+  "account.json",
 );
-const CREDENTIALS_FILE = path.join(CREDENTIALS_DIR, "account.json");
 
 interface QRCodeResponse {
   qrcode: string;
@@ -69,13 +75,40 @@ async function pollQRStatus(
   }
 }
 
+function readJsonFile<T>(filePath: string): T | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, "utf-8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+function saveAccount(account: unknown): void {
+  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+  fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(account, null, 2) + "\n", "utf-8");
+  try {
+    fs.chmodSync(CREDENTIALS_FILE, 0o600);
+  } catch {
+    // best-effort
+  }
+}
+
 async function main() {
+  const existingPath = fs.existsSync(CREDENTIALS_FILE)
+    ? CREDENTIALS_FILE
+    : fs.existsSync(LEGACY_CREDENTIALS_FILE)
+      ? LEGACY_CREDENTIALS_FILE
+      : null;
+
   // Check existing credentials
-  if (fs.existsSync(CREDENTIALS_FILE)) {
-    try {
-      const existing = JSON.parse(fs.readFileSync(CREDENTIALS_FILE, "utf-8"));
-      console.log(`已有保存的账号: ${existing.accountId}`);
-      console.log(`保存时间: ${existing.savedAt}`);
+  if (existingPath) {
+    const existing = readJsonFile<{ accountId?: string; savedAt?: string }>(
+      existingPath,
+    );
+    if (existing) {
+      console.log(`已有保存的账号: ${existing.accountId ?? "unknown"}`);
+      console.log(`保存时间: ${existing.savedAt ?? "unknown"}`);
       console.log();
       const readline = await import("node:readline");
       const rl = readline.createInterface({
@@ -87,11 +120,13 @@ async function main() {
       });
       rl.close();
       if (answer.toLowerCase() !== "y") {
+        if (existingPath === LEGACY_CREDENTIALS_FILE && !fs.existsSync(CREDENTIALS_FILE)) {
+          saveAccount(existing);
+          console.log(`已迁移凭据到: ${CREDENTIALS_FILE}`);
+        }
         console.log("保持现有凭据，退出。");
         process.exit(0);
       }
-    } catch {
-      // ignore
     }
   }
 
@@ -151,27 +186,15 @@ async function main() {
           savedAt: new Date().toISOString(),
         };
 
-        fs.mkdirSync(CREDENTIALS_DIR, { recursive: true });
-        fs.writeFileSync(
-          CREDENTIALS_FILE,
-          JSON.stringify(account, null, 2),
-          "utf-8",
-        );
-        try {
-          fs.chmodSync(CREDENTIALS_FILE, 0o600);
-        } catch {
-          // best-effort
-        }
+        saveAccount(account);
 
         console.log(`\n✅ 微信连接成功！`);
         console.log(`   账号 ID: ${account.accountId}`);
         console.log(`   用户 ID: ${account.userId}`);
         console.log(`   凭据保存至: ${CREDENTIALS_FILE}`);
         console.log();
-        console.log("现在可以启动 Claude Code 通道：");
-        console.log(
-          "  claude --dangerously-load-development-channels server:wechat",
-        );
+        console.log("现在可以启动本地 Codex 控制台：");
+        console.log("  npx wechat-codex-channel start");
         process.exit(0);
       }
     }

@@ -1,87 +1,406 @@
 #!/usr/bin/env bun
 /**
- * Claude Code WeChat Channel Plugin
+ * WeChat Codex controller.
  *
- * Bridges WeChat messages into a Claude Code session via the Channels MCP protocol.
- * Uses the official WeChat ClawBot ilink API (same as @tencent-weixin/openclaw-weixin).
- *
- * Flow:
- *   1. QR login via ilink/bot/get_bot_qrcode + get_qrcode_status
- *   2. Long-poll ilink/bot/getupdates for incoming WeChat messages
- *   3. Forward messages to Claude Code as <channel> events
- *   4. Expose a reply tool so Claude can send messages back via ilink/bot/sendmessage
+ * Bridges WeChat messages into local Codex CLI sessions and sends replies back
+ * through the official ilink API.
  */
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  ListToolsRequestSchema,
-  CallToolRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { spawn } from "node:child_process";
+import * as readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const CHANNEL_NAME = "wechat";
-const CHANNEL_VERSION = "0.1.0";
+const APP_NAME = "wechat-codex";
+const APP_VERSION = "0.1.0";
 const DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
 const BOT_TYPE = "3";
-const CREDENTIALS_DIR = path.join(
+
+const STORAGE_DIR = path.join(process.env.HOME || "~", ".codex", "wechat");
+const ACCOUNT_FILE = path.join(STORAGE_DIR, "account.json");
+const LEGACY_ACCOUNT_FILE = path.join(
   process.env.HOME || "~",
   ".claude",
   "channels",
   "wechat",
+  "account.json",
 );
-const CREDENTIALS_FILE = path.join(CREDENTIALS_DIR, "account.json");
+const SESSIONS_FILE = path.join(STORAGE_DIR, "sessions.json");
+const SYNC_BUF_FILE = path.join(STORAGE_DIR, "sync_buf.txt");
 
 const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
 
-// ── Logging (stderr only — stdout is MCP stdio) ─────────────────────────────
+// ── Logging ──────────────────────────────────────────────────────────────────
 
 function log(msg: string) {
-  process.stderr.write(`[wechat-channel] ${msg}\n`);
+  process.stderr.write(`[${APP_NAME}] ${msg}\n`);
 }
 
 function logError(msg: string) {
-  process.stderr.write(`[wechat-channel] ERROR: ${msg}\n`);
+  process.stderr.write(`[${APP_NAME}] ERROR: ${msg}\n`);
 }
 
-// ── Credentials ──────────────────────────────────────────────────────────────
+// ── Types ────────────────────────────────────────────────────────────────────
 
-type AccountData = {
+interface AccountData {
   token: string;
   baseUrl: string;
   accountId: string;
   userId?: string;
   savedAt: string;
-};
+}
 
-function loadCredentials(): AccountData | null {
+interface ThreadRecord {
+  name: string;
+  cwd: string;
+  threadId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SenderState {
+  activeThreadName: string;
+  threads: Record<string, ThreadRecord>;
+  updatedAt: string;
+}
+
+interface SessionStore {
+  version: number;
+  senders: Record<string, SenderState>;
+}
+
+interface QRCodeResponse {
+  qrcode: string;
+  qrcode_img_content: string;
+}
+
+interface QRStatusResponse {
+  status: "wait" | "scaned" | "confirmed" | "expired";
+  bot_token?: string;
+  ilink_bot_id?: string;
+  baseurl?: string;
+  ilink_user_id?: string;
+}
+
+interface TextItem {
+  text?: string;
+}
+
+interface RefMessage {
+  message_item?: MessageItem;
+  title?: string;
+}
+
+interface MessageItem {
+  type?: number;
+  text_item?: TextItem;
+  voice_item?: { text?: string };
+  ref_msg?: RefMessage;
+}
+
+interface WeixinMessage {
+  from_user_id?: string;
+  to_user_id?: string;
+  client_id?: string;
+  session_id?: string;
+  message_type?: number;
+  message_state?: number;
+  item_list?: MessageItem[];
+  context_token?: string;
+  create_time_ms?: number;
+}
+
+interface GetUpdatesResp {
+  ret?: number;
+  errcode?: number;
+  errmsg?: string;
+  msgs?: WeixinMessage[];
+  get_updates_buf?: string;
+  longpolling_timeout_ms?: number;
+}
+
+interface CodexRunResult {
+  threadId?: string;
+  replyText: string;
+}
+
+// Message type constants.
+const MSG_TYPE_USER = 1;
+const MSG_ITEM_TEXT = 1;
+const MSG_ITEM_VOICE = 3;
+const MSG_TYPE_BOT = 2;
+const MSG_STATE_FINISH = 2;
+
+// ── Utilities ───────────────────────────────────────────────────────────────
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function ensureStorageDir(): void {
+  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+}
+
+function readJsonFile<T>(filePath: string): T | null {
   try {
-    if (!fs.existsSync(CREDENTIALS_FILE)) return null;
-    return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, "utf-8"));
+    if (!fs.existsSync(filePath)) {
+      return null;
+    }
+    return JSON.parse(fs.readFileSync(filePath, "utf-8")) as T;
   } catch {
     return null;
   }
 }
 
-function saveCredentials(data: AccountData): void {
-  fs.mkdirSync(CREDENTIALS_DIR, { recursive: true });
-  fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(data, null, 2), "utf-8");
+function writeJsonFile(filePath: string, data: unknown): void {
+  ensureStorageDir();
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf-8");
   try {
-    fs.chmodSync(CREDENTIALS_FILE, 0o600);
+    fs.chmodSync(filePath, 0o600);
   } catch {
     // best-effort
   }
 }
 
-// ── WeChat ilink API ─────────────────────────────────────────────────────────
+function expandPath(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  if (trimmed === "~") {
+    return process.env.HOME || "~";
+  }
+  if (trimmed.startsWith("~/")) {
+    return path.join(process.env.HOME || "~", trimmed.slice(2));
+  }
+  return path.resolve(process.cwd(), trimmed);
+}
+
+function shortThreadId(threadId?: string): string {
+  if (!threadId) return "pending";
+  return threadId.length <= 12 ? threadId : `${threadId.slice(0, 8)}…${threadId.slice(-4)}`;
+}
+
+function normalizeThreadRecord(name: string, raw: Partial<ThreadRecord> | undefined): ThreadRecord {
+  const createdAt = typeof raw?.createdAt === "string" ? raw.createdAt : nowIso();
+  return {
+    name,
+    cwd: typeof raw?.cwd === "string" && raw.cwd ? raw.cwd : process.cwd(),
+    threadId: typeof raw?.threadId === "string" && raw.threadId ? raw.threadId : undefined,
+    createdAt,
+    updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : createdAt,
+  };
+}
+
+function normalizeSenderState(raw: Partial<SenderState> | undefined): SenderState {
+  const threads: Record<string, ThreadRecord> = {};
+  const rawThreads = raw?.threads ?? {};
+  for (const [name, thread] of Object.entries(rawThreads)) {
+    threads[name] = normalizeThreadRecord(name, thread);
+  }
+
+  if (!threads.main) {
+    threads.main = normalizeThreadRecord("main", undefined);
+  }
+
+  const activeThreadName =
+    typeof raw?.activeThreadName === "string" && raw.activeThreadName in threads
+      ? raw.activeThreadName
+      : "main";
+
+  return {
+    activeThreadName,
+    threads,
+    updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : nowIso(),
+  };
+}
+
+function normalizeSessionStore(raw: Partial<SessionStore> | null): SessionStore {
+  const senders: Record<string, SenderState> = {};
+  const rawSenders = raw?.senders ?? {};
+  for (const [senderId, senderState] of Object.entries(rawSenders)) {
+    senders[senderId] = normalizeSenderState(senderState);
+  }
+  return {
+    version: 1,
+    senders,
+  };
+}
+
+function loadAccountData(): AccountData | null {
+  const modern = readJsonFile<AccountData>(ACCOUNT_FILE);
+  if (modern) {
+    return modern;
+  }
+  return readJsonFile<AccountData>(LEGACY_ACCOUNT_FILE);
+}
+
+function saveAccountData(account: AccountData): void {
+  writeJsonFile(ACCOUNT_FILE, account);
+}
+
+function loadSessionStore(): SessionStore {
+  return normalizeSessionStore(readJsonFile<SessionStore>(SESSIONS_FILE));
+}
+
+function saveSessionStore(store: SessionStore): void {
+  writeJsonFile(SESSIONS_FILE, store);
+}
+
+function createThreadRecord(name: string, cwd: string): ThreadRecord {
+  const timestamp = nowIso();
+  return {
+    name,
+    cwd,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+function ensureSenderState(store: SessionStore, senderId: string): SenderState {
+  let senderState = store.senders[senderId];
+  if (!senderState) {
+    senderState = normalizeSenderState({
+      activeThreadName: "main",
+      threads: {
+        main: createThreadRecord("main", process.cwd()),
+      },
+      updatedAt: nowIso(),
+    });
+    store.senders[senderId] = senderState;
+    return senderState;
+  }
+
+  senderState.threads = senderState.threads || {};
+  for (const [name, thread] of Object.entries(senderState.threads)) {
+    senderState.threads[name] = normalizeThreadRecord(name, thread);
+  }
+  if (!senderState.threads.main) {
+    senderState.threads.main = createThreadRecord("main", process.cwd());
+  }
+  if (!(senderState.activeThreadName in senderState.threads)) {
+    senderState.activeThreadName = Object.keys(senderState.threads)[0] || "main";
+  }
+  senderState.updatedAt = nowIso();
+  return senderState;
+}
+
+function getActiveThread(senderState: SenderState): ThreadRecord {
+  const thread =
+    senderState.threads[senderState.activeThreadName] ??
+    senderState.threads.main ??
+    Object.values(senderState.threads)[0];
+  if (!thread) {
+    senderState.threads.main = createThreadRecord("main", process.cwd());
+    senderState.activeThreadName = "main";
+    return senderState.threads.main;
+  }
+  return thread;
+}
+
+function listThreads(senderState: SenderState): string {
+  const entries = Object.entries(senderState.threads).sort((a, b) => {
+    const left = a[1].updatedAt;
+    const right = b[1].updatedAt;
+    if (left === right) {
+      return a[0].localeCompare(b[0]);
+    }
+    return right.localeCompare(left);
+  });
+
+  const lines = entries.map(([name, thread]) => {
+    const marker = name === senderState.activeThreadName ? "*" : "-";
+    const threadState = thread.threadId ? shortThreadId(thread.threadId) : "pending";
+    return `${marker} ${name} | cwd=${thread.cwd} | thread=${threadState}`;
+  });
+  return lines.length ? lines.join("\n") : "No threads yet.";
+}
+
+function setActiveThread(senderState: SenderState, name: string): string {
+  if (!senderState.threads[name]) {
+    return `Thread "${name}" does not exist. Use /new ${name} to create it.`;
+  }
+  senderState.activeThreadName = name;
+  senderState.updatedAt = nowIso();
+  return `Switched to thread "${name}".`;
+}
+
+function createNewThread(senderState: SenderState, name: string): string {
+  if (!name) {
+    return "Usage: /new <name>";
+  }
+  if (senderState.threads[name]) {
+    return `Thread "${name}" already exists. Use /switch ${name} instead.`;
+  }
+  senderState.threads[name] = createThreadRecord(name, getActiveThread(senderState).cwd);
+  senderState.activeThreadName = name;
+  senderState.updatedAt = nowIso();
+  return `Created and switched to thread "${name}".`;
+}
+
+function resetActiveThread(senderState: SenderState): string {
+  const thread = getActiveThread(senderState);
+  thread.threadId = undefined;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  return `Reset thread "${thread.name}". The next non-command message will start a fresh Codex thread.`;
+}
+
+function updateThreadCwd(senderState: SenderState, cwdArg: string): string {
+  if (!cwdArg) {
+    return "Usage: /cwd <path>";
+  }
+  const nextCwd = expandPath(cwdArg);
+  if (!fs.existsSync(nextCwd) || !fs.statSync(nextCwd).isDirectory()) {
+    return `Path does not exist or is not a directory: ${nextCwd}`;
+  }
+  const thread = getActiveThread(senderState);
+  thread.cwd = nextCwd;
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  return `Updated cwd for thread "${thread.name}" to ${nextCwd}`;
+}
+
+function helpText(): string {
+  return [
+    "Commands:",
+    "/help - show this help",
+    "/new <name> - create and switch to a new thread",
+    "/switch <name> - switch to an existing thread",
+    "/threads - list threads for this WeChat sender",
+    "/where - show the active thread and cwd",
+    "/cwd <path> - set the active thread cwd",
+    "/reset - clear the Codex thread id for the active thread",
+    "",
+    "Any normal text message is sent to the active Codex thread.",
+  ].join("\n");
+}
+
+function extractTextFromMessage(msg: WeixinMessage): string {
+  if (!msg.item_list?.length) return "";
+  for (const item of msg.item_list) {
+    if (item.type === MSG_ITEM_TEXT && item.text_item?.text) {
+      const text = item.text_item.text;
+      const ref = item.ref_msg;
+      if (!ref) return text;
+      const parts: string[] = [];
+      if (ref.title) parts.push(ref.title);
+      if (!parts.length) return text;
+      return `[引用: ${parts.join(" | ")}]\n${text}`;
+    }
+    if (item.type === MSG_ITEM_VOICE && item.voice_item?.text) {
+      return item.voice_item.text;
+    }
+  }
+  return "";
+}
 
 function randomWechatUin(): string {
   const uint32 = crypto.randomBytes(4).readUInt32BE(0);
@@ -134,21 +453,6 @@ async function apiFetch(params: {
   }
 }
 
-// ── QR Login ─────────────────────────────────────────────────────────────────
-
-interface QRCodeResponse {
-  qrcode: string;
-  qrcode_img_content: string;
-}
-
-interface QRStatusResponse {
-  status: "wait" | "scaned" | "confirmed" | "expired";
-  bot_token?: string;
-  ilink_bot_id?: string;
-  baseurl?: string;
-  ilink_user_id?: string;
-}
-
 async function fetchQRCode(baseUrl: string): Promise<QRCodeResponse> {
   const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
   const url = new URL(
@@ -188,13 +492,10 @@ async function pollQRStatus(
   }
 }
 
-async function doQRLogin(
-  baseUrl: string,
-): Promise<AccountData | null> {
-  log("正在获取微信登录二维码...");
+async function doQRLogin(baseUrl: string): Promise<AccountData | null> {
+  log("Fetching WeChat login QR code...");
   const qrResp = await fetchQRCode(baseUrl);
 
-  log("\n请使用微信扫描以下二维码：\n");
   try {
     const qrterm = await import("qrcode-terminal");
     await new Promise<void>((resolve) => {
@@ -208,10 +509,10 @@ async function doQRLogin(
       );
     });
   } catch {
-    log(`二维码链接: ${qrResp.qrcode_img_content}`);
+    log(`QR link: ${qrResp.qrcode_img_content}`);
   }
 
-  log("等待扫码...");
+  log("Waiting for scan...");
   const deadline = Date.now() + 480_000;
   let scannedPrinted = false;
 
@@ -223,16 +524,16 @@ async function doQRLogin(
         break;
       case "scaned":
         if (!scannedPrinted) {
-          log("👀 已扫码，请在微信中确认...");
+          log("Scanned. Confirm in WeChat...");
           scannedPrinted = true;
         }
         break;
       case "expired":
-        log("二维码已过期，请重新启动。");
+        logError("QR code expired. Restart setup.");
         return null;
       case "confirmed": {
         if (!status.ilink_bot_id || !status.bot_token) {
-          logError("登录确认但未返回 bot 信息");
+          logError("Login confirmed but bot token was missing.");
           return null;
         }
         const account: AccountData = {
@@ -240,126 +541,225 @@ async function doQRLogin(
           baseUrl: status.baseurl || baseUrl,
           accountId: status.ilink_bot_id,
           userId: status.ilink_user_id,
-          savedAt: new Date().toISOString(),
+          savedAt: nowIso(),
         };
-        saveCredentials(account);
-        log("✅ 微信连接成功！");
+        saveAccountData(account);
+        log("WeChat connected.");
         return account;
       }
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
 
-  log("登录超时");
+  logError("Login timed out.");
   return null;
 }
 
-// ── WeChat Message Types ─────────────────────────────────────────────────────
+async function runCodexPrompt(params: {
+  cwd: string;
+  prompt: string;
+  threadId?: string;
+  senderId: string;
+}): Promise<CodexRunResult> {
+  const args = params.threadId
+    ? ["exec", "resume", params.threadId, "--json", "-C", params.cwd, params.prompt]
+    : ["exec", "--json", "-C", params.cwd, params.prompt];
 
-interface TextItem {
-  text?: string;
-}
-
-interface RefMessage {
-  message_item?: MessageItem;
-  title?: string;
-}
-
-interface MessageItem {
-  type?: number;
-  text_item?: TextItem;
-  voice_item?: { text?: string };
-  ref_msg?: RefMessage;
-}
-
-interface WeixinMessage {
-  from_user_id?: string;
-  to_user_id?: string;
-  client_id?: string;
-  session_id?: string;
-  message_type?: number;
-  message_state?: number;
-  item_list?: MessageItem[];
-  context_token?: string;
-  create_time_ms?: number;
-}
-
-interface GetUpdatesResp {
-  ret?: number;
-  errcode?: number;
-  errmsg?: string;
-  msgs?: WeixinMessage[];
-  get_updates_buf?: string;
-  longpolling_timeout_ms?: number;
-}
-
-// Message type constants
-const MSG_TYPE_USER = 1;
-const MSG_ITEM_TEXT = 1;
-const MSG_ITEM_VOICE = 3;
-const MSG_TYPE_BOT = 2;
-const MSG_STATE_FINISH = 2;
-
-function extractTextFromMessage(msg: WeixinMessage): string {
-  if (!msg.item_list?.length) return "";
-  for (const item of msg.item_list) {
-    if (item.type === MSG_ITEM_TEXT && item.text_item?.text) {
-      const text = item.text_item.text;
-      const ref = item.ref_msg;
-      if (!ref) return text;
-      const parts: string[] = [];
-      if (ref.title) parts.push(ref.title);
-      if (!parts.length) return text;
-      return `[引用: ${parts.join(" | ")}]\n${text}`;
-    }
-    if (item.type === MSG_ITEM_VOICE && item.voice_item?.text) {
-      return item.voice_item.text;
-    }
-  }
-  return "";
-}
-
-// ── Context Token Cache ──────────────────────────────────────────────────────
-
-const contextTokenCache = new Map<string, string>();
-
-function cacheContextToken(userId: string, token: string): void {
-  contextTokenCache.set(userId, token);
-}
-
-function getCachedContextToken(userId: string): string | undefined {
-  return contextTokenCache.get(userId);
-}
-
-// ── getUpdates / sendMessage ─────────────────────────────────────────────────
-
-async function getUpdates(
-  baseUrl: string,
-  token: string,
-  getUpdatesBuf: string,
-): Promise<GetUpdatesResp> {
-  try {
-    const raw = await apiFetch({
-      baseUrl,
-      endpoint: "ilink/bot/getupdates",
-      body: JSON.stringify({
-        get_updates_buf: getUpdatesBuf,
-        base_info: { channel_version: CHANNEL_VERSION },
-      }),
-      token,
-      timeoutMs: LONG_POLL_TIMEOUT_MS,
+  return await new Promise<CodexRunResult>((resolve, reject) => {
+    const child = spawn("codex", args, {
+      cwd: params.cwd,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    return JSON.parse(raw) as GetUpdatesResp;
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      return { ret: 0, msgs: [], get_updates_buf: getUpdatesBuf };
-    }
-    throw err;
+
+    let startedThreadId: string | undefined;
+    let replyText = "";
+    let rejected = false;
+
+    const stdoutRl = readline.createInterface({
+      input: child.stdout,
+      crlfDelay: Infinity,
+    });
+    stdoutRl.on("line", (line) => {
+      if (!line.trim()) return;
+      try {
+        const event = JSON.parse(line) as {
+          type?: string;
+          thread_id?: string;
+          item?: { type?: string; text?: string };
+        };
+        if (event.type === "thread.started" && typeof event.thread_id === "string") {
+          startedThreadId = event.thread_id;
+        }
+        if (
+          event.type === "item.completed" &&
+          event.item &&
+          typeof event.item.text === "string" &&
+          (event.item.type === "agent_message" ||
+            event.item.type?.endsWith("_message") === true)
+        ) {
+          replyText = event.item.text;
+        }
+      } catch {
+        log(`[codex:${params.senderId}] ${line}`);
+      }
+    });
+
+    const stderrRl = readline.createInterface({
+      input: child.stderr,
+      crlfDelay: Infinity,
+    });
+    stderrRl.on("line", (line) => {
+      if (line.trim()) {
+        log(`[codex:${params.senderId}] ${line}`);
+      }
+    });
+
+    child.on("error", (err) => {
+      rejected = true;
+      reject(err);
+    });
+
+    child.on("close", (code) => {
+      stdoutRl.close();
+      stderrRl.close();
+      if (rejected) {
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(`codex exited with code ${code ?? "unknown"}`));
+        return;
+      }
+      if (!replyText.trim()) {
+        reject(new Error("codex completed without an agent reply"));
+        return;
+      }
+      resolve({
+        threadId: startedThreadId,
+        replyText,
+      });
+    });
+  });
+}
+
+class SerialQueue {
+  private tail: Promise<void> = Promise.resolve();
+
+  enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(task, task);
+    this.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 }
 
-function generateClientId(): string {
-  return `claude-code-wechat:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+const senderQueues = new Map<string, SerialQueue>();
+const contextTokenCache = new Map<string, string>();
+const sessionStore = loadSessionStore();
+
+function queueFor(senderId: string): SerialQueue {
+  let queue = senderQueues.get(senderId);
+  if (!queue) {
+    queue = new SerialQueue();
+    senderQueues.set(senderId, queue);
+  }
+  return queue;
+}
+
+function cacheContextToken(senderId: string, token: string): void {
+  contextTokenCache.set(senderId, token);
+}
+
+function getCachedContextToken(senderId: string): string | undefined {
+  return contextTokenCache.get(senderId);
+}
+
+async function handleCommand(params: {
+  senderId: string;
+  senderState: SenderState;
+  commandText: string;
+}): Promise<string> {
+  const trimmed = params.commandText.trim();
+  const spaceIndex = trimmed.indexOf(" ");
+  const rawCommand =
+    spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex).trim();
+  const command = rawCommand.toLowerCase();
+  const argText =
+    spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
+
+  switch (command) {
+    case "/help":
+      return helpText();
+    case "/new":
+      return createNewThread(params.senderState, argText);
+    case "/switch":
+      return setActiveThread(params.senderState, argText);
+    case "/threads":
+      return listThreads(params.senderState);
+    case "/where": {
+      const thread = getActiveThread(params.senderState);
+      const threadState = thread.threadId ? shortThreadId(thread.threadId) : "pending";
+      return [
+        `active=${thread.name}`,
+        `cwd=${thread.cwd}`,
+        `thread=${threadState}`,
+      ].join("\n");
+    }
+    case "/cwd":
+      return updateThreadCwd(params.senderState, argText);
+    case "/reset":
+      return resetActiveThread(params.senderState);
+    default:
+      return [
+        `Unknown command: ${command || params.commandText}`,
+        "",
+        helpText(),
+      ].join("\n");
+  }
+}
+
+async function handleUserMessage(params: {
+  account: AccountData;
+  senderId: string;
+  contextToken?: string;
+  text: string;
+}): Promise<string> {
+  const senderState = ensureSenderState(sessionStore, params.senderId);
+  const trimmed = params.text.trim();
+
+  if (!trimmed) {
+    return "Empty message ignored.";
+  }
+
+  if (trimmed.startsWith("/")) {
+    const response = await handleCommand({
+      senderId: params.senderId,
+      senderState,
+      commandText: trimmed,
+    });
+    senderState.updatedAt = nowIso();
+    saveSessionStore(sessionStore);
+    return response;
+  }
+
+  const thread = getActiveThread(senderState);
+  const run = await runCodexPrompt({
+    cwd: thread.cwd,
+    prompt: trimmed,
+    threadId: thread.threadId,
+    senderId: params.senderId,
+  });
+
+  if (run.threadId && run.threadId !== thread.threadId) {
+    thread.threadId = run.threadId;
+  }
+  thread.updatedAt = nowIso();
+  senderState.updatedAt = nowIso();
+  saveSessionStore(sessionStore);
+
+  return run.replyText.trim() || "Codex completed without a reply.";
 }
 
 async function sendTextMessage(
@@ -369,7 +769,9 @@ async function sendTextMessage(
   text: string,
   contextToken: string,
 ): Promise<string> {
-  const clientId = generateClientId();
+  const clientId = `wechat-codex:${Date.now()}-${crypto
+    .randomBytes(4)
+    .toString("hex")}`;
   await apiFetch({
     baseUrl,
     endpoint: "ilink/bot/sendmessage",
@@ -383,7 +785,7 @@ async function sendTextMessage(
         item_list: [{ type: MSG_ITEM_TEXT, text_item: { text } }],
         context_token: contextToken,
       },
-      base_info: { channel_version: CHANNEL_VERSION },
+      base_info: { channel_version: APP_VERSION },
     }),
     token,
     timeoutMs: 15_000,
@@ -391,132 +793,100 @@ async function sendTextMessage(
   return clientId;
 }
 
-// ── MCP Channel Server ──────────────────────────────────────────────────────
-
-const mcp = new Server(
-  { name: CHANNEL_NAME, version: CHANNEL_VERSION },
-  {
-    capabilities: {
-      experimental: { "claude/channel": {} },
-      tools: {},
-    },
-    instructions: [
-      `Messages from WeChat users arrive as <channel source="wechat" sender="..." sender_id="...">`,
-      "Reply using the wechat_reply tool. You MUST pass the sender_id from the inbound tag.",
-      "Messages are from real WeChat users via the WeChat ClawBot interface.",
-      "Respond naturally in Chinese unless the user writes in another language.",
-      "Keep replies concise — WeChat is a chat app, not an essay platform.",
-      "Strip markdown formatting (WeChat doesn't render it). Use plain text.",
-    ].join("\n"),
-  },
-);
-
-// Tool: reply to WeChat
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
-    {
-      name: "wechat_reply",
-      description: "Send a text reply back to the WeChat user",
-      inputSchema: {
-        type: "object" as const,
-        properties: {
-          sender_id: {
-            type: "string",
-            description:
-              "The sender_id from the inbound <channel> tag (xxx@im.wechat format)",
-          },
-          text: {
-            type: "string",
-            description: "The plain-text message to send (no markdown)",
-          },
-        },
-        required: ["sender_id", "text"],
-      },
-    },
-  ],
-}));
-
-let activeAccount: AccountData | null = null;
-
-mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  if (req.params.name === "wechat_reply") {
-    const { sender_id, text } = req.params.arguments as {
-      sender_id: string;
-      text: string;
-    };
-    if (!activeAccount) {
-      return {
-        content: [{ type: "text" as const, text: "error: not logged in" }],
-      };
-    }
-    const contextToken = getCachedContextToken(sender_id);
-    if (!contextToken) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `error: no context_token for ${sender_id}. The user may need to send a message first.`,
-          },
-        ],
-      };
-    }
-    try {
-      await sendTextMessage(
-        activeAccount.baseUrl,
-        activeAccount.token,
-        sender_id,
-        text,
-        contextToken,
-      );
-      return { content: [{ type: "text" as const, text: "sent" }] };
-    } catch (err) {
-      return {
-        content: [
-          { type: "text" as const, text: `send failed: ${String(err)}` },
-        ],
-      };
-    }
+async function processIncomingMessage(params: {
+  account: AccountData;
+  message: WeixinMessage;
+}): Promise<void> {
+  const senderId = params.message.from_user_id ?? "unknown";
+  const text = extractTextFromMessage(params.message);
+  if (!text) {
+    return;
   }
-  throw new Error(`unknown tool: ${req.params.name}`);
-});
 
-// ── Long-poll loop ──────────────────────────────────────────────────────────
+  const contextToken =
+    params.message.context_token ?? getCachedContextToken(senderId) ?? "";
+  if (params.message.context_token) {
+    cacheContextToken(senderId, params.message.context_token);
+  }
+
+  log(`Received from ${senderId}: ${text.slice(0, 80)}`);
+
+  const response = await handleUserMessage({
+    account: params.account,
+    senderId,
+    contextToken,
+    text,
+  });
+
+  if (!contextToken) {
+    logError(`No context token for ${senderId}; skipping reply.`);
+    return;
+  }
+
+  await sendTextMessage(
+    params.account.baseUrl,
+    params.account.token,
+    senderId,
+    response,
+    contextToken,
+  );
+}
+
+async function getUpdates(
+  baseUrl: string,
+  token: string,
+  getUpdatesBuf: string,
+): Promise<GetUpdatesResp> {
+  try {
+    const raw = await apiFetch({
+      baseUrl,
+      endpoint: "ilink/bot/getupdates",
+      body: JSON.stringify({
+        get_updates_buf: getUpdatesBuf,
+        base_info: { channel_version: APP_VERSION },
+      }),
+      token,
+      timeoutMs: LONG_POLL_TIMEOUT_MS,
+    });
+    return JSON.parse(raw) as GetUpdatesResp;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return { ret: 0, msgs: [], get_updates_buf: getUpdatesBuf };
+    }
+    throw err;
+  }
+}
 
 async function startPolling(account: AccountData): Promise<never> {
   const { baseUrl, token } = account;
   let getUpdatesBuf = "";
   let consecutiveFailures = 0;
 
-  // Load cached sync buf if available
-  const syncBufFile = path.join(CREDENTIALS_DIR, "sync_buf.txt");
   try {
-    if (fs.existsSync(syncBufFile)) {
-      getUpdatesBuf = fs.readFileSync(syncBufFile, "utf-8");
-      log(`恢复上次同步状态 (${getUpdatesBuf.length} bytes)`);
+    if (fs.existsSync(SYNC_BUF_FILE)) {
+      getUpdatesBuf = fs.readFileSync(SYNC_BUF_FILE, "utf-8");
+      log(`Restored sync state (${getUpdatesBuf.length} bytes)`);
     }
   } catch {
     // ignore
   }
 
-  log("开始监听微信消息...");
+  log("Listening for WeChat messages...");
 
   while (true) {
     try {
       const resp = await getUpdates(baseUrl, token, getUpdatesBuf);
 
-      // Handle API errors
       const isError =
         (resp.ret !== undefined && resp.ret !== 0) ||
         (resp.errcode !== undefined && resp.errcode !== 0);
       if (isError) {
         consecutiveFailures++;
         logError(
-          `getUpdates 失败: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? ""}`,
+          `getUpdates failed: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? ""}`,
         );
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-          logError(
-            `连续失败 ${MAX_CONSECUTIVE_FAILURES} 次，等待 ${BACKOFF_DELAY_MS / 1000}s`,
-          );
+          logError(`Backing off for ${BACKOFF_DELAY_MS / 1000}s`);
           consecutiveFailures = 0;
           await new Promise((r) => setTimeout(r, BACKOFF_DELAY_MS));
         } else {
@@ -527,48 +897,48 @@ async function startPolling(account: AccountData): Promise<never> {
 
       consecutiveFailures = 0;
 
-      // Save sync buf
       if (resp.get_updates_buf) {
         getUpdatesBuf = resp.get_updates_buf;
         try {
-          fs.writeFileSync(syncBufFile, getUpdatesBuf, "utf-8");
+          ensureStorageDir();
+          fs.writeFileSync(SYNC_BUF_FILE, getUpdatesBuf, "utf-8");
         } catch {
           // ignore
         }
       }
 
-      // Process messages
       for (const msg of resp.msgs ?? []) {
-        // Only process user messages (not bot messages)
         if (msg.message_type !== MSG_TYPE_USER) continue;
-
-        const text = extractTextFromMessage(msg);
-        if (!text) continue;
-
         const senderId = msg.from_user_id ?? "unknown";
-
-        // Cache context token for reply
         if (msg.context_token) {
           cacheContextToken(senderId, msg.context_token);
         }
-
-        log(`收到消息: from=${senderId} text=${text.slice(0, 50)}...`);
-
-        // Push to Claude Code session
-        await mcp.notification({
-          method: "notifications/claude/channel",
-          params: {
-            content: text,
-            meta: {
-              sender: senderId.split("@")[0] || senderId,
-              sender_id: senderId,
-            },
-          },
+        const queue = queueFor(senderId);
+        void queue.enqueue(async () => {
+          try {
+            await processIncomingMessage({ account, message: msg });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            logError(`Failed to process message from ${senderId}: ${message}`);
+            const contextToken =
+              msg.context_token ?? getCachedContextToken(senderId) ?? "";
+            if (contextToken) {
+              await sendTextMessage(
+                account.baseUrl,
+                account.token,
+                senderId,
+                `Error: ${message}`,
+                contextToken,
+              ).catch((sendErr) => {
+                logError(`Failed to send error reply: ${String(sendErr)}`);
+              });
+            }
+          }
         });
       }
     } catch (err) {
       consecutiveFailures++;
-      logError(`轮询异常: ${String(err)}`);
+      logError(`Polling error: ${String(err)}`);
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         consecutiveFailures = 0;
         await new Promise((r) => setTimeout(r, BACKOFF_DELAY_MS));
@@ -579,34 +949,49 @@ async function startPolling(account: AccountData): Promise<never> {
   }
 }
 
-// ── Main ────────────────────────────────────────────────────────────────────
-
 async function main() {
-  // Connect MCP transport first (Claude Code expects stdio handshake)
-  await mcp.connect(new StdioServerTransport());
-  log("MCP 连接就绪");
-
-  // Check for saved credentials
-  let account = loadCredentials();
+  let account = loadAccountData();
 
   if (!account) {
-    log("未找到已保存的凭据，启动微信扫码登录...");
+    log("No saved credentials found. Starting WeChat QR login...");
     account = await doQRLogin(DEFAULT_BASE_URL);
     if (!account) {
-      logError("登录失败，退出。");
+      logError("Login failed.");
       process.exit(1);
     }
   } else {
-    log(`使用已保存账号: ${account.accountId}`);
+    if (!fs.existsSync(ACCOUNT_FILE)) {
+      try {
+        saveAccountData(account);
+        log(`Migrated credentials to ${ACCOUNT_FILE}`);
+      } catch {
+        // ignore
+      }
+    }
+    log(`Using saved account ${account.accountId}`);
   }
 
-  activeAccount = account;
-
-  // Start long-poll (runs forever)
+  saveSessionStore(sessionStore);
   await startPolling(account);
 }
 
-main().catch((err) => {
-  logError(`Fatal: ${String(err)}`);
-  process.exit(1);
-});
+export {
+  ensureSenderState,
+  getActiveThread,
+  handleCommand,
+  loadSessionStore,
+  listThreads,
+  normalizeSessionStore,
+  runCodexPrompt,
+};
+
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    logError(`Fatal: ${String(err)}`);
+    process.exit(1);
+  });
+}

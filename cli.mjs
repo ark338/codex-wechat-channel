@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 
 /**
- * Claude Code WeChat Channel — CLI entry point
+ * WeChat Codex Channel — CLI entry point
  *
  * Usage:
- *   npx claude-code-wechat-channel setup   — WeChat QR login
- *   npx claude-code-wechat-channel start   — Start channel server (used by .mcp.json)
- *   npx claude-code-wechat-channel install — Write .mcp.json to current directory
+ *   npx wechat-codex-channel setup   — WeChat QR login
+ *   npx wechat-codex-channel start   — Start the local Codex controller
+ *   npx wechat-codex-channel help    — Show help
  */
 
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -47,50 +47,20 @@ function runScript(script, args = []) {
 }
 
 function install() {
-  const mcpConfig = {
-    mcpServers: {
-      wechat: {
-        command: "npx",
-        args: ["-y", "claude-code-wechat-channel", "start"],
-      },
-    },
-  };
-
-  const mcpPath = resolve(process.cwd(), ".mcp.json");
-
-  if (existsSync(mcpPath)) {
-    try {
-      const existing = JSON.parse(readFileSync(mcpPath, "utf-8"));
-      existing.mcpServers = existing.mcpServers || {};
-      existing.mcpServers.wechat = mcpConfig.mcpServers.wechat;
-      writeFileSync(mcpPath, JSON.stringify(existing, null, 2) + "\n", "utf-8");
-      console.log(`Updated: ${mcpPath}`);
-    } catch {
-      writeFileSync(mcpPath, JSON.stringify(mcpConfig, null, 2) + "\n", "utf-8");
-      console.log(`Created: ${mcpPath}`);
-    }
-  } else {
-    writeFileSync(mcpPath, JSON.stringify(mcpConfig, null, 2) + "\n", "utf-8");
-    console.log(`Created: ${mcpPath}`);
-  }
-
-  console.log(`
-Next steps:
-  1. Run: npx claude-code-wechat-channel setup
-  2. Then: claude --dangerously-load-development-channels server:wechat
-`);
+  console.log(
+    "The install command is no longer used. Run `npx wechat-codex-channel setup` and then `npx wechat-codex-channel start`.",
+  );
 }
 
 function help() {
   console.log(`
-  Claude Code WeChat Channel
+  WeChat Codex Channel
 
-  Usage: npx claude-code-wechat-channel <command>
+  Usage: npx wechat-codex-channel <command>
 
   Commands:
     setup     WeChat QR login (scan to authenticate)
-    start     Start the channel MCP server
-    install   Write .mcp.json to current directory
+    start     Start the local Codex controller
     help      Show this help message
 `);
 }
@@ -104,9 +74,6 @@ switch (command) {
   case "start":
     runScript("wechat-channel.js");
     break;
-  case "install":
-    install();
-    break;
   case "help":
   case "--help":
   case "-h":
@@ -114,6 +81,10 @@ switch (command) {
     break;
   default:
     if (command) {
+      if (command === "install") {
+        install();
+        process.exit(0);
+      }
       console.error(`Unknown command: ${command}`);
     }
     help();

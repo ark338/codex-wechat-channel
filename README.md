@@ -1,22 +1,19 @@
-# Claude Code WeChat Channel
+# WeChat Codex Channel
 
-将微信消息桥接到 Claude Code 会话的 Channel 插件。
+将微信消息桥接到本机运行的 Codex CLI，会话和 thread 都保存在本地。
 
-基于微信官方 ClawBot ilink API（与 `@tencent-weixin/openclaw-weixin` 使用相同协议），让你在微信中直接与 Claude Code 对话。
+它的目标不是复刻 Claude Code Channels，而是把微信变成一个可切换 thread 的 Codex 控制台。
 
 ## 工作原理
 
-```
-微信 (iOS) → WeChat ClawBot → ilink API → [本插件] → Claude Code Session
-                                                  ↕
-Claude Code ← MCP Channel Protocol ← wechat_reply tool
+```text
+微信 (iOS) -> WeChat ClawBot -> ilink API -> 本地 wechat-codex 控制台 -> Codex CLI thread
 ```
 
 ## 前置要求
 
 - [Node.js](https://nodejs.org) >= 18（或 [Bun](https://bun.sh) >= 1.0）
-- [Claude Code](https://claude.com/claude-code) >= 2.1.80
-- claude.ai 账号登录或 API key（`ANTHROPIC_API_KEY`）
+- 本机可执行的 [Codex CLI](https://developers.openai.com/)（`codex` 命令在 `PATH` 中）
 - 微信 iOS 最新版（需支持 ClawBot 插件）
 
 ## 快速开始
@@ -24,51 +21,48 @@ Claude Code ← MCP Channel Protocol ← wechat_reply tool
 ### 1. 微信扫码登录
 
 ```bash
-npx claude-code-wechat-channel setup
+npx wechat-codex-channel setup
 ```
 
-终端会显示二维码，用微信扫描并确认。凭据保存到 `~/.claude/channels/wechat/account.json`。
+终端会显示二维码，用微信扫描并确认。凭据保存到 `~/.codex/wechat/account.json`。
 
-### 2. 生成 MCP 配置
+### 2. 启动本地 Codex 控制台
 
 ```bash
-npx claude-code-wechat-channel install
+npx wechat-codex-channel start
 ```
 
-这会在当前目录生成（或更新） `.mcp.json`，指向本插件。
+启动后，微信消息会进入当前 sender 的 active thread。thread registry 保存在 `~/.codex/wechat/sessions.json`。
 
-### 3. 启动 Claude Code + WeChat 通道
+## 微信里可用的命令
 
-```bash
-claude --dangerously-load-development-channels server:wechat
-```
+- `/help`：显示帮助
+- `/new <name>`：创建并切换到新 thread
+- `/switch <name>`：切换到已有 thread
+- `/threads`：列出当前微信用户的 thread
+- `/where`：显示当前 active thread、cwd、Codex thread id
+- `/cwd <path>`：修改 active thread 的工作目录
+- `/reset`：清空 active thread 的 Codex thread id，下条普通消息会新开 Codex thread
 
-### 4. 在微信中发消息
-
-打开微信，找到 ClawBot 对话，发送消息。消息会出现在 Claude Code 终端中，Claude 的回复会自动发回微信。
-
-## 命令说明
-
-| 命令 | 说明 |
-|------|------|
-| `npx claude-code-wechat-channel setup` | 微信扫码登录 |
-| `npx claude-code-wechat-channel install` | 生成 .mcp.json 配置 |
-| `npx claude-code-wechat-channel start` | 启动 MCP Channel 服务器 |
-| `npx claude-code-wechat-channel help` | 显示帮助 |
+普通文本消息会直接发送给 active thread 对应的 Codex CLI session。
 
 ## 技术细节
 
 - **消息接收**: 通过 `ilink/bot/getupdates` 长轮询获取微信消息
 - **消息发送**: 通过 `ilink/bot/sendmessage` 发送回复
 - **认证**: 使用 `ilink/bot/get_bot_qrcode` QR 码登录获取 Bearer Token
-- **协议**: 基于 MCP (Model Context Protocol) 的 Channel 扩展
+- **Codex 运行**: 首条消息使用 `codex exec --json` 创建 thread，后续消息使用 `codex exec resume <thread_id> --json`
+- **持久化**:
+  - 账号: `~/.codex/wechat/account.json`
+  - thread registry: `~/.codex/wechat/sessions.json`
+  - long-poll sync state: `~/.codex/wechat/sync_buf.txt`
 
 ## 注意事项
 
-- 当前为 research preview 阶段，需要使用 `--dangerously-load-development-channels` 标志
-- Claude Code 会话关闭后通道也会断开
-- 微信 ClawBot 目前仅支持 iOS 最新版
-- 每个 ClawBot 只能连接一个 agent 实例
+- 每个微信 sender 都有独立 thread registry
+- 同一 sender 的 Codex 请求会串行执行，避免上下文打乱
+- `/cwd` 和普通消息都会作用在 active thread 的 cwd 上
+- 旧账号文件 `~/.claude/channels/wechat/account.json` 会被兼容读取，并在需要时迁移到新路径
 
 ## License
 
