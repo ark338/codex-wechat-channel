@@ -1386,7 +1386,7 @@ function ensureRunnableThreadCwd(thread, senderId) {
     return configuredCwd;
   }
   const fallbackCwd = process.cwd();
-  logError(`[wechat-channel.ts][2026-03-23] Missing cwd for ${senderId}: ${configuredCwd}. Falling back to ${fallbackCwd}`);
+  log(`[wechat-channel.ts][2026-03-23] Repaired missing cwd for ${senderId}: ${configuredCwd} -> ${fallbackCwd}`);
   thread.cwd = fallbackCwd;
   thread.updatedAt = nowIso();
   return fallbackCwd;
@@ -1415,14 +1415,18 @@ async function handleCommand(params) {
     case "/where":
     case "/w": {
       const thread = getActiveThread(params.senderState);
+      ensureRunnableThreadCwd(thread, params.senderId);
       return formatThreadConfig({
         ...thread,
         threadId: thread.threadId ? shortThreadId(thread.threadId) : "pending"
       });
     }
     case "/info":
-    case "/i":
+    case "/i": {
+      const thread = getActiveThread(params.senderState);
+      ensureRunnableThreadCwd(thread, params.senderId);
       return buildThreadInfo(params.senderState);
+    }
     case "/cwd":
     case "/cd":
       return updateThreadCwd(params.senderState, argText);
@@ -1435,12 +1439,16 @@ async function handleCommand(params) {
     case "/thinking":
     case "/tg":
       return setThreadThinkingMode(params.senderState, argText);
-    case "/cfg":
-      return formatThreadConfig(getActiveThread(params.senderState));
+    case "/cfg": {
+      const thread = getActiveThread(params.senderState);
+      ensureRunnableThreadCwd(thread, params.senderId);
+      return formatThreadConfig(thread);
+    }
     case "/cm": {
       const thread = getActiveThread(params.senderState);
+      const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
       return await runRawCodexCommand({
-        cwd: thread.cwd,
+        cwd: runnableCwd,
         senderId: params.senderId,
         rawArgs: argText
       });

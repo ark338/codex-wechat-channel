@@ -38,6 +38,7 @@
 - Prefixed every intermediate process message forwarded to WeChat with `🧠` so it is visually distinct from the final answer.
 - Added a 30-second idle heartbeat during Codex execution so WeChat receives `🧠仍在处理中...` whenever no real progress event has arrived for 30 seconds.
 - Added a stale-`cwd` recovery path so old WeChat thread sessions that still point at a removed directory automatically fall back to the current controller working directory instead of failing with a misleading `spawn codex ENOENT`.
+- Extended the stale-`cwd` repair to `/i`, `/w`, `/cfg`, and `/cm`, and downgraded the repair log from `ERROR` to a normal recovery log so one successful auto-fix does not look like a runtime failure.
 
 ### Verification
 - `npm run build`
@@ -58,6 +59,7 @@
 - Fake-Codex smoke test confirming the `🧠` prefix appears on reasoning summaries, command start/completion, and intermediate progress messages only
 - Delayed fake-Codex smoke test confirming a `🧠仍在处理中...` heartbeat is emitted after 30 seconds of silence and stops once the final reply arrives
 - Fake-Codex regression test with a saved session pointing at the removed `claude-code-wechat-channel` path, confirming the controller falls back to the current working directory and still launches Codex successfully
+- Two-step fake-Codex regression test confirming `/i` repairs and persists the missing cwd before the next normal message, so the subsequent run no longer emits an `ERROR`-level recovery line
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
