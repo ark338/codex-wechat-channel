@@ -39,6 +39,8 @@
 - Added a 30-second idle heartbeat during Codex execution so WeChat receives `🧠仍在处理中...` whenever no real progress event has arrived for 30 seconds.
 - Added a stale-`cwd` recovery path so old WeChat thread sessions that still point at a removed directory automatically fall back to the current controller working directory instead of failing with a misleading `spawn codex ENOENT`.
 - Extended the stale-`cwd` repair to `/i`, `/w`, `/cfg`, and `/cm`, and downgraded the repair log from `ERROR` to a normal recovery log so one successful auto-fix does not look like a runtime failure.
+- Added incoming WeChat image support by downloading and decrypting image attachments from the iLink CDN, saving them as temporary local files, and forwarding them to Codex via `codex exec --image`.
+- Kept the first media scope intentionally narrow: incoming images only. File, video, and outbound-media support remain out of scope for now.
 
 ### Verification
 - `npm run build`
@@ -60,7 +62,10 @@
 - Delayed fake-Codex smoke test confirming a `🧠仍在处理中...` heartbeat is emitted after 30 seconds of silence and stops once the final reply arrives
 - Fake-Codex regression test with a saved session pointing at the removed `claude-code-wechat-channel` path, confirming the controller falls back to the current working directory and still launches Codex successfully
 - Two-step fake-Codex regression test confirming `/i` repairs and persists the missing cwd before the next normal message, so the subsequent run no longer emits an `ERROR`-level recovery line
+- Fake image-ingest test confirming a WeChat image item is decrypted from CDN metadata into a temporary local file and preserved through the message parsing path
+- Fake-Codex argument test confirming `runCodexPrompt` now appends `--image <path>` for incoming WeChat image attachments
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
 - Re-run the broader real-Codex progress-stream smoke test after the local Codex usage limit resets; one additional retest on 2026-03-23 hit `usage_limit_reached` (`429`).
+- If operators later want richer media support, the next incremental step should be file/video receive support, not outbound image generation.

@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 const APP_NAME = "wechat-codex";
 const APP_VERSION = "0.1.0";
 const DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
+const WECHAT_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
 const BOT_TYPE = "3";
 
 const STORAGE_DIR = path.join(process.env.HOME || "~", ".codex", "wechat");
@@ -40,13 +41,17 @@ const LEGACY_ACCOUNT_FILE = path.join(
   "account.json",
 );
 const SESSIONS_FILE = path.join(STORAGE_DIR, "sessions.json");
+const REMINDERS_FILE = path.join(STORAGE_DIR, "reminders.json");
 const SYNC_BUF_FILE = path.join(STORAGE_DIR, "sync_buf.txt");
+const INCOMING_MEDIA_DIR = path.join(STORAGE_DIR, "incoming-media");
 
 const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
 const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const MAX_INCOMING_IMAGES = 4;
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 
@@ -101,6 +106,26 @@ interface SessionStore {
   senders: Record<string, SenderState>;
 }
 
+type ReminderStatus = "pending" | "sent" | "cancelled" | "failed";
+
+interface ReminderRecord {
+  id: string;
+  senderId: string;
+  text: string;
+  dueAt: string;
+  contextToken?: string;
+  status: ReminderStatus;
+  createdAt: string;
+  updatedAt: string;
+  sentAt?: string;
+  error?: string;
+}
+
+interface ReminderStore {
+  version: number;
+  reminders: ReminderRecord[];
+}
+
 interface QRCodeResponse {
   qrcode: string;
   qrcode_img_content: string;
@@ -118,6 +143,18 @@ interface TextItem {
   text?: string;
 }
 
+interface CDNMedia {
+  encrypt_query_param?: string;
+  aes_key?: string;
+  encrypt_type?: number;
+}
+
+interface ImageItem {
+  media?: CDNMedia;
+  thumb_media?: CDNMedia;
+  url?: string;
+}
+
 interface RefMessage {
   message_item?: MessageItem;
   title?: string;
@@ -126,6 +163,7 @@ interface RefMessage {
 interface MessageItem {
   type?: number;
   text_item?: TextItem;
+  image_item?: ImageItem;
   voice_item?: { text?: string };
   ref_msg?: RefMessage;
 }
@@ -154,6 +192,11 @@ interface GetUpdatesResp {
 interface CodexRunResult {
   threadId?: string;
   replyText: string;
+}
+
+interface IncomingWechatContent {
+  text: string;
+  imagePaths: string[];
 }
 
 interface CodexSessionIndexEntry {
@@ -199,6 +242,7 @@ interface CodexUsageLimitPayload {
 // Message type constants.
 const MSG_TYPE_USER = 1;
 const MSG_ITEM_TEXT = 1;
+const MSG_ITEM_IMAGE = 2;
 const MSG_ITEM_VOICE = 3;
 const MSG_TYPE_BOT = 2;
 const MSG_STATE_FINISH = 2;
@@ -212,6 +256,11 @@ function nowIso(): string {
 
 function ensureStorageDir(): void {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
+}
+
+function ensureIncomingMediaDir(): void {
+  ensureStorageDir();
+  fs.mkdirSync(INCOMING_MEDIA_DIR, { recursive: true });
 }
 
 function readJsonFile<T>(filePath: string): T | null {
@@ -683,6 +732,67 @@ function normalizeSessionStore(raw: Partial<SessionStore> | null): SessionStore 
   };
 }
 
+function normalizeReminderRecord(raw: Partial<ReminderRecord> | undefined): ReminderRecord | null {
+  if (!raw || typeof raw.senderId !== "string" || !raw.senderId.trim()) {
+    return null;
+  }
+  if (typeof raw.text !== "string" || !raw.text.trim()) {
+    return null;
+  }
+  if (typeof raw.dueAt !== "string" || !raw.dueAt.trim()) {
+    return null;
+  }
+  const dueAt = new Date(raw.dueAt);
+  if (Number.isNaN(dueAt.getTime())) {
+    return null;
+  }
+
+  const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : nowIso();
+  const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt;
+  const status: ReminderStatus =
+    raw.status === "sent" ||
+    raw.status === "cancelled" ||
+    raw.status === "failed" ||
+    raw.status === "pending"
+      ? raw.status
+      : "pending";
+
+  return {
+    id:
+      typeof raw.id === "string" && raw.id.trim()
+        ? raw.id
+        : crypto.randomBytes(6).toString("hex"),
+    senderId: raw.senderId,
+    text: raw.text.trim(),
+    dueAt: dueAt.toISOString(),
+    contextToken:
+      typeof raw.contextToken === "string" && raw.contextToken.trim()
+        ? raw.contextToken
+        : undefined,
+    status,
+    createdAt,
+    updatedAt,
+    sentAt:
+      typeof raw.sentAt === "string" && raw.sentAt.trim() ? raw.sentAt : undefined,
+    error: typeof raw.error === "string" && raw.error.trim() ? raw.error : undefined,
+  };
+}
+
+function normalizeReminderStore(raw: Partial<ReminderStore> | null): ReminderStore {
+  const reminders: ReminderRecord[] = [];
+  for (const item of raw?.reminders ?? []) {
+    const normalized = normalizeReminderRecord(item);
+    if (normalized) {
+      reminders.push(normalized);
+    }
+  }
+  reminders.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  return {
+    version: 1,
+    reminders,
+  };
+}
+
 function loadAccountData(): AccountData | null {
   const modern = readJsonFile<AccountData>(ACCOUNT_FILE);
   if (modern) {
@@ -701,6 +811,14 @@ function loadSessionStore(): SessionStore {
 
 function saveSessionStore(store: SessionStore): void {
   writeJsonFile(SESSIONS_FILE, store);
+}
+
+function loadReminderStore(): ReminderStore {
+  return normalizeReminderStore(readJsonFile<ReminderStore>(REMINDERS_FILE));
+}
+
+function saveReminderStore(store: ReminderStore): void {
+  writeJsonFile(REMINDERS_FILE, store);
 }
 
 function createThreadRecord(name: string, cwd: string): ThreadRecord {
@@ -850,6 +968,9 @@ function helpText(): string {
     "/tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
     "/cfg (config) - show the active thread execution config",
     "/rs (reset) - clear the Codex thread id for the active thread",
+    "/rm <delay> <text> (remind) - schedule a WeChat reminder, e.g. /rm 5m 喝水",
+    "/rl (reminders) - list pending reminders for this WeChat sender",
+    "/rc <index|id> (remind cancel) - cancel a pending reminder",
     "/cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
     "",
     "Examples:",
@@ -861,6 +982,8 @@ function helpText(): string {
     "/sb ws",
     "/tg on",
     "/cd ~/work/my-repo",
+    "/rm 5m 喝水",
+    "/rl",
     "/cm review --uncommitted",
     "",
     "Risk:",
@@ -868,8 +991,10 @@ function helpText(): string {
     "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
+    "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
     "If /tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
     "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn.",
+    "Reminder delays default to minutes when you send a bare number, so '/rm 5 喝水' means 5 minutes.",
   ].join("\n");
 }
 
@@ -1462,23 +1587,137 @@ async function runRawCodexCommand(params: {
   });
 }
 
-function extractTextFromMessage(msg: WeixinMessage): string {
-  if (!msg.item_list?.length) return "";
+function buildWechatCdnDownloadUrl(encryptedQueryParam: string): string {
+  return `${WECHAT_CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
+}
+
+function parseWechatAesKey(aesKey: string): Buffer {
+  const decoded = Buffer.from(aesKey, "base64");
+  if (decoded.length === 16) {
+    return decoded;
+  }
+
+  const decodedText = decoded.toString("utf-8");
+  if (/^[0-9a-fA-F]{32}$/.test(decodedText)) {
+    return Buffer.from(decodedText, "hex");
+  }
+
+  throw new Error("Unsupported WeChat CDN AES key encoding.");
+}
+
+function decryptWechatAesEcb(ciphertext: Buffer, key: Buffer): Buffer {
+  const decipher = crypto.createDecipheriv("aes-128-ecb", key, null);
+  decipher.setAutoPadding(true);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+function detectImageExtension(data: Buffer): string {
+  if (
+    data.length >= 8 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    return ".png";
+  }
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return ".jpg";
+  }
+  if (
+    data.length >= 12 &&
+    data.subarray(0, 4).toString("ascii") === "RIFF" &&
+    data.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return ".webp";
+  }
+  if (
+    data.length >= 6 &&
+    (data.subarray(0, 6).toString("ascii") === "GIF87a" ||
+      data.subarray(0, 6).toString("ascii") === "GIF89a")
+  ) {
+    return ".gif";
+  }
+  return ".img";
+}
+
+async function downloadWechatImageItem(item: MessageItem): Promise<string> {
+  const media = item.image_item?.media ?? item.image_item?.thumb_media;
+  const encryptQueryParam = media?.encrypt_query_param;
+  const aesKey = media?.aes_key;
+  if (!encryptQueryParam || !aesKey) {
+    throw new Error("WeChat image payload missing CDN download metadata.");
+  }
+
+  const resp = await fetch(buildWechatCdnDownloadUrl(encryptQueryParam));
+  if (!resp.ok) {
+    throw new Error(`WeChat CDN image download failed: HTTP ${resp.status}`);
+  }
+
+  const ciphertext = Buffer.from(await resp.arrayBuffer());
+  const plaintext = decryptWechatAesEcb(ciphertext, parseWechatAesKey(aesKey));
+
+  ensureIncomingMediaDir();
+  const ext = detectImageExtension(plaintext);
+  const filePath = path.join(
+    INCOMING_MEDIA_DIR,
+    `${Date.now()}-${crypto.randomBytes(6).toString("hex")}${ext}`,
+  );
+  fs.writeFileSync(filePath, plaintext);
+  return filePath;
+}
+
+function cleanupTemporaryFiles(filePaths: string[]): void {
+  for (const filePath of filePaths) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+async function extractIncomingContent(msg: WeixinMessage): Promise<IncomingWechatContent> {
+  const textParts: string[] = [];
+  const imagePaths: string[] = [];
+
+  if (!msg.item_list?.length) {
+    return { text: "", imagePaths };
+  }
+
   for (const item of msg.item_list) {
     if (item.type === MSG_ITEM_TEXT && item.text_item?.text) {
       const text = item.text_item.text;
       const ref = item.ref_msg;
-      if (!ref) return text;
-      const parts: string[] = [];
-      if (ref.title) parts.push(ref.title);
-      if (!parts.length) return text;
-      return `[引用: ${parts.join(" | ")}]\n${text}`;
+      if (!ref || !ref.title) {
+        textParts.push(text);
+      } else {
+        textParts.push(`[引用: ${ref.title}]\n${text}`);
+      }
+      continue;
     }
+
     if (item.type === MSG_ITEM_VOICE && item.voice_item?.text) {
-      return item.voice_item.text;
+      textParts.push(item.voice_item.text);
+      continue;
+    }
+
+    if (item.type === MSG_ITEM_IMAGE) {
+      if (imagePaths.length >= MAX_INCOMING_IMAGES) {
+        throw new Error(`Too many images in one message. Max supported: ${MAX_INCOMING_IMAGES}.`);
+      }
+      imagePaths.push(await downloadWechatImageItem(item));
     }
   }
-  return "";
+
+  return {
+    text: textParts.join("\n").trim(),
+    imagePaths,
+  };
 }
 
 function randomWechatUin(): string {
@@ -1639,6 +1878,7 @@ async function runCodexPrompt(params: {
   prompt: string;
   threadId?: string;
   senderId: string;
+  imagePaths?: string[];
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
   sandboxMode: SandboxMode;
@@ -1650,6 +1890,9 @@ async function runCodexPrompt(params: {
   }
   if (params.reasoningEffort) {
     execArgs.push("-c", `model_reasoning_effort="${params.reasoningEffort}"`);
+  }
+  for (const imagePath of params.imagePaths ?? []) {
+    execArgs.push("--image", imagePath);
   }
 
   const args = params.threadId
@@ -1844,6 +2087,8 @@ class SerialQueue {
 const senderQueues = new Map<string, SerialQueue>();
 const contextTokenCache = new Map<string, string>();
 const sessionStore = loadSessionStore();
+const reminderStore = loadReminderStore();
+const reminderTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function queueFor(senderId: string): SerialQueue {
   let queue = senderQueues.get(senderId);
@@ -1856,6 +2101,22 @@ function queueFor(senderId: string): SerialQueue {
 
 function cacheContextToken(senderId: string, token: string): void {
   contextTokenCache.set(senderId, token);
+
+  let changed = false;
+  for (const reminder of reminderStore.reminders) {
+    if (reminder.senderId !== senderId || reminder.status !== "pending") {
+      continue;
+    }
+    if (reminder.contextToken === token) {
+      continue;
+    }
+    reminder.contextToken = token;
+    reminder.updatedAt = nowIso();
+    changed = true;
+  }
+  if (changed) {
+    saveReminderStore(reminderStore);
+  }
 }
 
 function getCachedContextToken(senderId: string): string | undefined {
@@ -1877,10 +2138,264 @@ function ensureRunnableThreadCwd(thread: ThreadRecord, senderId: string): string
   return fallbackCwd;
 }
 
+function formatReminderTimestamp(iso: string): string {
+  return formatLocalTimestamp(iso) ?? iso;
+}
+
+function parseReminderDuration(input: string): number | undefined {
+  const normalized = normalizeSmartQuotes(input)
+    .trim()
+    .toLowerCase()
+    .replace(/后$/g, "")
+    .replace(/个/g, "")
+    .replace(/分钟/g, "m")
+    .replace(/分种/g, "m")
+    .replace(/分/g, "m")
+    .replace(/小时/g, "h")
+    .replace(/时/g, "h")
+    .replace(/秒钟/g, "s")
+    .replace(/秒/g, "s")
+    .replace(/天/g, "d")
+    .replace(/mins?/g, "m")
+    .replace(/minutes?/g, "m")
+    .replace(/hrs?/g, "h")
+    .replace(/hours?/g, "h")
+    .replace(/secs?/g, "s")
+    .replace(/seconds?/g, "s")
+    .replace(/days?/g, "d")
+    .replace(/\s+/g, "");
+
+  if (!normalized) {
+    return undefined;
+  }
+
+  if (/^\d+$/.test(normalized)) {
+    return Number(normalized) * 60_000;
+  }
+
+  const unitToMs: Record<string, number> = {
+    s: 1000,
+    m: 60_000,
+    h: 3_600_000,
+    d: 86_400_000,
+  };
+  const pattern = /(\d+)(s|m|h|d)/g;
+  let total = 0;
+  let consumed = "";
+
+  for (const match of normalized.matchAll(pattern)) {
+    const value = Number(match[1]);
+    const unit = match[2];
+    total += value * unitToMs[unit];
+    consumed += match[0];
+  }
+
+  if (!total || consumed !== normalized) {
+    return undefined;
+  }
+
+  return total;
+}
+
+function formatReminderDelay(ms: number): string {
+  const totalSeconds = Math.max(1, Math.round(ms / 1000));
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts: string[] = [];
+  if (days) parts.push(`${days}d`);
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  if (seconds && !days) parts.push(`${seconds}s`);
+  return parts.join(" ");
+}
+
+function listReminders(senderId: string): string {
+  const reminders = reminderStore.reminders
+    .filter((item) => item.senderId === senderId && item.status === "pending")
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+
+  if (!reminders.length) {
+    return "No pending reminders.";
+  }
+
+  return reminders
+    .map((item, index) => {
+      const remainingMs = Math.max(0, new Date(item.dueAt).getTime() - Date.now());
+      return `${index + 1}. id=${item.id.slice(0, 8)} due=${formatReminderTimestamp(item.dueAt)} in=${formatReminderDelay(remainingMs)} text=${item.text}`;
+    })
+    .join("\n");
+}
+
+function findPendingReminder(senderId: string, query: string): ReminderRecord | undefined {
+  const pending = reminderStore.reminders
+    .filter((item) => item.senderId === senderId && item.status === "pending")
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+
+  if (!query.trim()) {
+    return undefined;
+  }
+  if (/^\d+$/.test(query.trim())) {
+    const index = Number(query.trim()) - 1;
+    return pending[index];
+  }
+
+  const normalized = query.trim().toLowerCase();
+  return pending.find(
+    (item) => item.id.toLowerCase() === normalized || item.id.slice(0, 8).toLowerCase() === normalized,
+  );
+}
+
+function cancelReminder(senderId: string, query: string): string {
+  if (!query.trim()) {
+    return "Usage: /rc <index|id>";
+  }
+  const reminder = findPendingReminder(senderId, query);
+  if (!reminder) {
+    return `Reminder not found: ${query}`;
+  }
+
+  const timer = reminderTimers.get(reminder.id);
+  if (timer) {
+    clearTimeout(timer);
+    reminderTimers.delete(reminder.id);
+  }
+
+  reminder.status = "cancelled";
+  reminder.updatedAt = nowIso();
+  saveReminderStore(reminderStore);
+  return `Cancelled reminder ${reminder.id.slice(0, 8)} scheduled for ${formatReminderTimestamp(reminder.dueAt)}.`;
+}
+
+async function fireReminder(account: AccountData, reminderId: string): Promise<void> {
+  reminderTimers.delete(reminderId);
+  const reminder = reminderStore.reminders.find((item) => item.id === reminderId);
+  if (!reminder || reminder.status !== "pending") {
+    return;
+  }
+
+  const delayMs = new Date(reminder.dueAt).getTime() - Date.now();
+  if (delayMs > 0) {
+    scheduleReminder(account, reminder);
+    return;
+  }
+
+  const contextToken = getCachedContextToken(reminder.senderId) || reminder.contextToken;
+  if (!contextToken) {
+    reminder.status = "failed";
+    reminder.error = "missing context token";
+    reminder.updatedAt = nowIso();
+    saveReminderStore(reminderStore);
+    logError(`Reminder ${reminder.id} could not be sent: missing context token for ${reminder.senderId}`);
+    return;
+  }
+
+  const body = [
+    "提醒",
+    reminder.text,
+    `时间: ${formatReminderTimestamp(reminder.dueAt)}`,
+  ].join("\n");
+
+  try {
+    await sendTextMessage(account.baseUrl, account.token, reminder.senderId, body, contextToken);
+    reminder.status = "sent";
+    reminder.sentAt = nowIso();
+    reminder.error = undefined;
+    reminder.updatedAt = nowIso();
+    saveReminderStore(reminderStore);
+    log(`Delivered reminder ${reminder.id} to ${reminder.senderId}`);
+  } catch (err) {
+    reminder.status = "failed";
+    reminder.error = err instanceof Error ? err.message : String(err);
+    reminder.updatedAt = nowIso();
+    saveReminderStore(reminderStore);
+    logError(`Failed to send reminder ${reminder.id}: ${reminder.error}`);
+  }
+}
+
+function scheduleReminder(account: AccountData, reminder: ReminderRecord): void {
+  if (reminder.status !== "pending") {
+    return;
+  }
+
+  const existingTimer = reminderTimers.get(reminder.id);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+  }
+
+  const remainingMs = new Date(reminder.dueAt).getTime() - Date.now();
+  const nextDelay = Math.max(0, Math.min(remainingMs, MAX_TIMER_DELAY_MS));
+  const timer = setTimeout(() => {
+    void fireReminder(account, reminder.id);
+  }, nextDelay);
+  reminderTimers.set(reminder.id, timer);
+}
+
+function startReminderScheduler(account: AccountData): void {
+  for (const reminder of reminderStore.reminders) {
+    if (reminder.status === "pending") {
+      scheduleReminder(account, reminder);
+    }
+  }
+}
+
+function createReminder(params: {
+  account: AccountData;
+  senderId: string;
+  argText: string;
+  contextToken?: string;
+}): string {
+  const trimmed = normalizeSmartQuotes(params.argText).trim();
+  if (!trimmed) {
+    return "Usage: /rm <delay> <message>. Example: /rm 5m 喝水";
+  }
+
+  const firstSpace = trimmed.indexOf(" ");
+  if (firstSpace === -1) {
+    return "Usage: /rm <delay> <message>. Example: /rm 5m 喝水";
+  }
+
+  const delayText = trimmed.slice(0, firstSpace).trim();
+  const messageText = trimmed.slice(firstSpace + 1).trim();
+  const delayMs = parseReminderDuration(delayText);
+  if (!delayMs || delayMs <= 0) {
+    return `Invalid delay: ${delayText}. Supported examples: 5m, 10分钟, 1h30m, 2d`;
+  }
+  if (!messageText) {
+    return "Reminder text cannot be empty.";
+  }
+
+  const reminder: ReminderRecord = {
+    id: crypto.randomBytes(6).toString("hex"),
+    senderId: params.senderId,
+    text: messageText,
+    dueAt: new Date(Date.now() + delayMs).toISOString(),
+    contextToken: params.contextToken || getCachedContextToken(params.senderId),
+    status: "pending",
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+
+  reminderStore.reminders.push(reminder);
+  reminderStore.reminders.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  saveReminderStore(reminderStore);
+  scheduleReminder(params.account, reminder);
+
+  return [
+    `Reminder created: ${reminder.id.slice(0, 8)}`,
+    `due=${formatReminderTimestamp(reminder.dueAt)}`,
+    `in=${formatReminderDelay(delayMs)}`,
+    `text=${reminder.text}`,
+  ].join("\n");
+}
+
 async function handleCommand(params: {
+  account: AccountData;
   senderId: string;
   senderState: SenderState;
   commandText: string;
+  contextToken?: string;
 }): Promise<string> {
   const trimmed = params.commandText.trim();
   const spaceIndex = trimmed.indexOf(" ");
@@ -1937,6 +2452,20 @@ async function handleCommand(params: {
       ensureRunnableThreadCwd(thread, params.senderId);
       return formatThreadConfig(thread);
     }
+    case "/remind":
+    case "/rm":
+      return createReminder({
+        account: params.account,
+        senderId: params.senderId,
+        argText,
+        contextToken: params.contextToken,
+      });
+    case "/reminders":
+    case "/rl":
+      return listReminders(params.senderId);
+    case "/remind-cancel":
+    case "/rc":
+      return cancelReminder(params.senderId, argText);
     case "/cm": {
       const thread = getActiveThread(params.senderState);
       const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
@@ -1963,19 +2492,23 @@ async function handleUserMessage(params: {
   senderId: string;
   contextToken?: string;
   text: string;
+  imagePaths?: string[];
 }): Promise<string> {
   const senderState = ensureSenderState(sessionStore, params.senderId);
   const trimmed = params.text.trim();
+  const imagePaths = params.imagePaths ?? [];
 
-  if (!trimmed) {
+  if (!trimmed && imagePaths.length === 0) {
     return "Empty message ignored.";
   }
 
   if (trimmed.startsWith("/")) {
     const response = await handleCommand({
+      account: params.account,
       senderId: params.senderId,
       senderState,
       commandText: trimmed,
+      contextToken: params.contextToken,
     });
     senderState.updatedAt = nowIso();
     saveSessionStore(sessionStore);
@@ -1988,9 +2521,11 @@ async function handleUserMessage(params: {
   saveSessionStore(sessionStore);
   const run = await runCodexPrompt({
     cwd: runnableCwd,
-    prompt: trimmed,
+    prompt:
+      trimmed || "Analyze the attached image and help the user based on what you see.",
     threadId: thread.threadId,
     senderId: params.senderId,
+    imagePaths,
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
@@ -2057,8 +2592,8 @@ async function processIncomingMessage(params: {
   message: WeixinMessage;
 }): Promise<void> {
   const senderId = params.message.from_user_id ?? "unknown";
-  const text = extractTextFromMessage(params.message);
-  if (!text) {
+  const incoming = await extractIncomingContent(params.message);
+  if (!incoming.text && incoming.imagePaths.length === 0) {
     return;
   }
 
@@ -2068,27 +2603,36 @@ async function processIncomingMessage(params: {
     cacheContextToken(senderId, params.message.context_token);
   }
 
-  log(`Received from ${senderId}: ${text.slice(0, 80)}`);
-
-  const response = await handleUserMessage({
-    account: params.account,
-    senderId,
-    contextToken,
-    text,
-  });
-
-  if (!contextToken) {
-    logError(`No context token for ${senderId}; skipping reply.`);
-    return;
-  }
-
-  await sendTextMessage(
-    params.account.baseUrl,
-    params.account.token,
-    senderId,
-    response,
-    contextToken,
+  log(
+    `Received from ${senderId}: ${incoming.text.slice(0, 80)}${
+      incoming.imagePaths.length ? ` [images=${incoming.imagePaths.length}]` : ""
+    }`,
   );
+
+  try {
+    const response = await handleUserMessage({
+      account: params.account,
+      senderId,
+      contextToken,
+      text: incoming.text,
+      imagePaths: incoming.imagePaths,
+    });
+
+    if (!contextToken) {
+      logError(`No context token for ${senderId}; skipping reply.`);
+      return;
+    }
+
+    await sendTextMessage(
+      params.account.baseUrl,
+      params.account.token,
+      senderId,
+      response,
+      contextToken,
+    );
+  } finally {
+    cleanupTemporaryFiles(incoming.imagePaths);
+  }
 }
 
 async function getUpdates(
@@ -2231,12 +2775,14 @@ async function main() {
   }
 
   saveSessionStore(sessionStore);
+  startReminderScheduler(account);
   await startPolling(account);
 }
 
 export {
   buildThreadInfo,
   ensureSenderState,
+  extractIncomingContent,
   formatThreadConfig,
   getActiveThread,
   handleCommand,

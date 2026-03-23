@@ -22,6 +22,7 @@
 ## 它能做什么
 
 - 在微信里给本机 Codex 发普通文本任务
+- 在微信里给本机 Codex 发图片，作为当前任务的视觉输入
 - 让一个微信用户维护多个本地 thread
 - 切换到已有的 Codex 全局 thread
 - 给不同 thread 配置不同的 `cwd / model / effort / sandbox`
@@ -40,6 +41,12 @@
 
 ```text
 微信消息 -> 当前 active local thread -> codex exec / codex exec resume -> 微信回复
+```
+
+图片消息流：
+
+```text
+微信图片 -> iLink CDN 下载 + 本地解密 -> 临时图片文件 -> codex exec --image -> 微信回复
 ```
 
 ## 前置要求
@@ -64,7 +71,6 @@ codex --version
 ```bash
 git clone git@github.com:ark338/codex-wechat-channel.git
 cd codex-wechat-channel
-git checkout codex-wechat-channel
 ```
 
 ### 2. 微信扫码登录
@@ -129,6 +135,11 @@ npx wechat-codex-channel start
 - `/tg on`：`thinking`，打开 reasoning summary 和执行过程转发
 - 最后一条普通文本：真正发给 Codex
 
+图片输入补充：
+
+- 文字 + 图片：文字会作为 prompt，图片会作为 `--image` 一起发给 Codex
+- 只有图片：控制器会补一个最小默认提示词，让 Codex 直接分析图片
+
 ## 微信命令说明
 
 ### 线程与上下文
@@ -152,6 +163,13 @@ npx wechat-codex-channel start
 - `/rs` (`reset`)
   - 清空当前 local thread 绑定的 Codex thread id
   - 下一条普通消息会新开一个 Codex thread
+
+### 图片输入
+
+- 直接在微信里发图片给机器人即可
+- 当前只支持“微信图片 -> Codex 输入”
+- 当前不支持“Codex 生成图片再回发到微信”
+- 当前不支持文件、视频作为 Codex 输入
 
 ### 执行环境
 
