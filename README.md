@@ -62,8 +62,9 @@ codex --version
 ### 1. 克隆仓库
 
 ```bash
-git clone git@github.com:Johnixr/claude-code-wechat-channel.git codex-wechat-channel
+git clone git@github.com:ark338/codex-wechat-channel.git
 cd codex-wechat-channel
+git checkout codex-wechat-channel
 ```
 
 ### 2. 微信扫码登录
