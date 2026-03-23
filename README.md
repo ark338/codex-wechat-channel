@@ -2,6 +2,12 @@
 
 把微信消息桥接到本机运行的 Codex CLI，让微信变成一个可切换 thread 的 Codex 控制台。
 
+## 来源与致谢
+
+这份代码基于 `https://github.com/Johnixr/claude-code-wechat-channel` 修改而来。
+
+感谢原作者 Johnixr 提供最初的微信桥接实现和研究基础。
+
 ## 当前状态
 
 这个项目的 `main` 分支现在是 **Codex-only**。
@@ -56,8 +62,8 @@ codex --version
 ### 1. 克隆仓库
 
 ```bash
-git clone git@github.com:Johnixr/claude-code-wechat-channel.git
-cd claude-code-wechat-channel
+git clone git@github.com:Johnixr/claude-code-wechat-channel.git codex-wechat-channel
+cd codex-wechat-channel
 ```
 
 ### 2. 微信扫码登录
