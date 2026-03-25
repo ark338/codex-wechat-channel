@@ -132,7 +132,7 @@ npx wechat-codex-channel start
 - `-m gpt-5.4`：`model`，设置模型
 - `-e xh`：`effort`，设置 reasoning effort 为 `xhigh`
 - `-sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
-- `-tg on`：`thinking`，打开 reasoning summary 和中间进度转发
+- `-tg on`：`thinking`，打开中间进度转发
 - 最后一条普通文本：真正发给 Codex
 
 图片输入补充：
@@ -188,9 +188,9 @@ npx wechat-codex-channel start
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
 - `-tg <on|off>` (`thinking`)
-  - 打开或关闭当前 thread 的 reasoning summary 和执行过程转发
-  - 可能转发的内容包括：思考摘要、任务中的中间过程播报
-  - 如果 30 秒内没有新的可见进度，控制器会补一条带本轮真实累计运行时长的心跳，并提示发送 `-ka` 激活通道
+  - 打开或关闭当前 thread 的中间进度转发
+  - 可能转发的内容包括：任务中的中间过程播报
+  - 如果 60 秒内没有新的可见进度，控制器会补一条带本轮真实累计运行时长的心跳，并提示发送 `-ka` 激活通道
   - `-ka` 是静默保活命令，只刷新微信侧通信链路，不会返回任何消息
   - 只有当 Codex 这轮真的产生了对应事件时，微信里才会收到这些中间消息
   - 这不是 1:1 复刻桌面端 UI 提示；控制器只转发 `codex exec --json` 实际发出的结构化事件
@@ -304,8 +304,8 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 
 当前会转发的主要类型是：
 
-- `reasoning` item
 - 任务过程中的中间 `agent_message`
+- 长时间无可见进度时的心跳提示
 
 这点要注意：不是每一轮都一定有这些中间消息。是否出现，取决于 Codex 这一轮是否真的发出了对应事件。
 

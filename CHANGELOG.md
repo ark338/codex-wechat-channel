@@ -84,8 +84,10 @@
 - Removed the automatic `ret=-2` retry / deferred-delivery path; when the WeChat channel goes stale, the bridge now logs the failure and asks the user to refresh the channel manually with `-ka`
 - Added a silent `-ka` / `-keepalive` command that refreshes the WeChat communication context without sending a reply
 - Stopped forwarding `command_execution` start messages to WeChat to reduce noisy intermediate traffic
-- Idle heartbeats now wait 30 seconds again and explicitly suggest `-ka` when the channel looks stale
-- Thinking summaries and intermediate `🧠执行进度` updates continue to include the current elapsed runtime in `m:ss` format
+- Stopped forwarding `reasoning` summaries to WeChat so only heartbeats and intermediate progress remain
+- Idle heartbeats now wait 60 seconds and explicitly suggest `-ka` when the channel looks stale
+- Intermediate `🧠执行进度` updates continue to include the current elapsed runtime in `m:ss` format
+- Progress forwarding now collapses on the 9th intermediate message so the 10th slot is preserved for the final result
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

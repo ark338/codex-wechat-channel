@@ -28,8 +28,8 @@ var LONG_POLL_TIMEOUT_MS = 35000;
 var MAX_CONSECUTIVE_FAILURES = 3;
 var BACKOFF_DELAY_MS = 30000;
 var RETRY_DELAY_MS = 2000;
-var IDLE_PROGRESS_HEARTBEAT_MS = 3e4;
-var MAX_PROGRESS_MESSAGES_PER_TURN = 8;
+var IDLE_PROGRESS_HEARTBEAT_MS = 6e4;
+var MAX_PROGRESS_MESSAGES_PER_TURN = 9;
 var MAX_TIMER_DELAY_MS = 2147483647;
 var MAX_INCOMING_IMAGES = 4;
 var CONTROLLER_COMMAND_PREFIX = "-";
@@ -705,7 +705,8 @@ function helpText() {
     "-m <model|default> (model) - set or clear the active thread default model",
     "-e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "-sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "-tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
+    "-tg <on|off> (thinking) - turn progress updates to WeChat on or off for the active thread",
+    "-ka (keepalive) - silently refresh the WeChat channel context when the chat seems stale",
     "-cfg (config) - show the active thread execution config",
     "-rs (reset) - clear the Codex thread id for the active thread",
     "-rm <delay> <text> (remind) - schedule a WeChat reminder, e.g. -rm 5m \u559D\u6C34",
@@ -732,8 +733,8 @@ function helpText() {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
-    "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn.",
+    "If -tg is on, heartbeats and intermediate progress are forwarded to WeChat before the final answer.",
+    "Process messages are sent only when Codex emits intermediate agent_message events for that turn, plus heartbeats when the run stays quiet for too long.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 \u559D\u6C34' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex."
   ].join(`
@@ -1144,14 +1145,6 @@ function normalizeBooleanSwitch(input) {
       return;
   }
 }
-function formatThinkingSummary(text, startedAtMs) {
-  const normalized = text.trim();
-  const maxLength = 1200;
-  const body = normalized.length > maxLength ? `${normalized.slice(0, maxLength)}
-...(truncated)` : normalized;
-  return `🧠思考摘要 (已运行 ${formatElapsedClock(startedAtMs)}):
-${body}`;
-}
 function truncateWechatText(text, maxLength = 1200) {
   const normalized = text.trim();
   if (!normalized)
@@ -1175,7 +1168,7 @@ function formatIdleHeartbeat(startedAtMs) {
   return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}\n如通道看起来断开，可发送 -ka 激活通道。`;
 }
 function formatProgressCollapsed(startedAtMs) {
-  return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为避免微信推送失败，后续中间消息已省略，等待最终结果。`;
+  return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为最终结果预留通道，后续中间消息已省略，等待最终结果。`;
 }
 async function runRawCodexCommand(params) {
   let parsedArgs;
@@ -1496,7 +1489,6 @@ async function runCodexPrompt(params) {
     let stderr = "";
     let progressDispatch = Promise.resolve();
     let stdoutDispatch = Promise.resolve();
-    const seenReasoningSummaries = new Set;
     let pendingAgentProgressMessage;
     let idleHeartbeatTimer;
     let forwardedProgressMessages = 0;
@@ -1554,13 +1546,6 @@ async function runCodexPrompt(params) {
           const event = JSON.parse(line);
           if (event.type === "thread.started" && typeof event.thread_id === "string") {
             startedThreadId = event.thread_id;
-          }
-          if (event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
-            const summary = event.item.text.trim();
-            if (summary && !seenReasoningSummaries.has(summary)) {
-              seenReasoningSummaries.add(summary);
-              queueProgressMessage(formatThinkingSummary(summary, params.requestStartedAtMs));
-            }
           }
           if (event.item && typeof event.item.text === "string" && (event.item.type === "agent_message" || event.item.type?.endsWith("_message") === true)) {
             const nextText = event.item.text.trim();

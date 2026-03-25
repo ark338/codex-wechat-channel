@@ -49,8 +49,8 @@ const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
-const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
-const MAX_PROGRESS_MESSAGES_PER_TURN = 8;
+const IDLE_PROGRESS_HEARTBEAT_MS = 60_000;
+const MAX_PROGRESS_MESSAGES_PER_TURN = 9;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_INCOMING_IMAGES = 4;
 const CONTROLLER_COMMAND_PREFIX = "-";
@@ -1129,7 +1129,7 @@ function helpText(): string {
     "-m <model|default> (model) - set or clear the active thread default model",
     "-e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "-sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "-tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
+    "-tg <on|off> (thinking) - turn progress updates to WeChat on or off for the active thread",
     "-ka (keepalive) - silently refresh the WeChat channel context when the chat seems stale",
     "-cfg (config) - show the active thread execution config",
     "-rs (reset) - clear the Codex thread id for the active thread",
@@ -1157,8 +1157,8 @@ function helpText(): string {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, reasoning summaries, heartbeats, and intermediate progress are forwarded to WeChat before the final answer.",
-    "If no visible progress arrives for 30 seconds, the controller sends a heartbeat and suggests -ka if the channel looks stale.",
+    "If -tg is on, heartbeats and intermediate progress are forwarded to WeChat before the final answer.",
+    "If no visible progress arrives for 60 seconds, the controller sends a heartbeat and suggests -ka if the channel looks stale.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 喝水' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex.",
   ].join("\n");
@@ -1676,14 +1676,6 @@ function normalizeBooleanSwitch(input: string): boolean | undefined {
   }
 }
 
-function formatThinkingSummary(text: string, startedAtMs: number): string {
-  const normalized = text.trim();
-  const maxLength = 1200;
-  const body =
-    normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
-  return `🧠思考摘要 (已运行 ${formatElapsedClock(startedAtMs)}):\n${body}`;
-}
-
 function truncateWechatText(text: string, maxLength = 1200): string {
   const normalized = text.trim();
   if (!normalized) return normalized;
@@ -1712,7 +1704,7 @@ function formatIdleHeartbeat(startedAtMs: number): string {
 }
 
 function formatProgressCollapsed(startedAtMs: number): string {
-  return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为避免微信推送失败，后续中间消息已省略，等待最终结果。`;
+  return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为最终结果预留通道，后续中间消息已省略，等待最终结果。`;
 }
 
 async function runRawCodexCommand(params: {
@@ -2134,7 +2126,6 @@ async function runCodexPrompt(params: {
     let stderr = "";
     let progressDispatch = Promise.resolve();
     let stdoutDispatch = Promise.resolve();
-    const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let forwardedProgressMessages = 0;
@@ -2216,17 +2207,6 @@ async function runCodexPrompt(params: {
             };
             if (event.type === "thread.started" && typeof event.thread_id === "string") {
               startedThreadId = event.thread_id;
-            }
-            if (
-              event.type === "item.completed" &&
-              event.item?.type === "reasoning" &&
-              typeof event.item.text === "string"
-            ) {
-              const summary = event.item.text.trim();
-              if (summary && !seenReasoningSummaries.has(summary)) {
-                seenReasoningSummaries.add(summary);
-                queueProgressMessage(formatThinkingSummary(summary, params.requestStartedAtMs));
-              }
             }
             if (
               event.item &&
