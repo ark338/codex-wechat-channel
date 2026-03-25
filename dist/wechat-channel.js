@@ -1130,10 +1130,14 @@ function formatCommandCompleted(item) {
   return lines.join(`
 `);
 }
+function formatElapsedClock(startedAtMs) {
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1e3));
+  const minutes = Math.floor(elapsedSeconds / 60);
+  const seconds = elapsedSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
 function formatIdleHeartbeat(startedAtMs) {
-  const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAtMs) / 1e3));
-  const elapsed = formatDurationFromSeconds(elapsedSeconds) ?? `${elapsedSeconds}s`;
-  return `🧠仍在处理中... 已运行 ${elapsed}`;
+  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}`;
 }
 async function runRawCodexCommand(params) {
   let parsedArgs;
@@ -1457,7 +1461,6 @@ async function runCodexPrompt(params) {
     const seenReasoningSummaries = new Set;
     let pendingAgentProgressMessage;
     let idleHeartbeatTimer;
-    const startedAtMs = Date.now();
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
         clearTimeout(idleHeartbeatTimer);
@@ -1470,7 +1473,7 @@ async function runCodexPrompt(params) {
       }
       clearIdleHeartbeat();
       idleHeartbeatTimer = setTimeout(() => {
-        queueProgressMessage(formatIdleHeartbeat(startedAtMs));
+        queueProgressMessage(formatIdleHeartbeat(params.requestStartedAtMs));
         scheduleIdleHeartbeat();
       }, IDLE_PROGRESS_HEARTBEAT_MS);
     };
@@ -1944,6 +1947,7 @@ async function handleUserMessage(params) {
     prompt: trimmed || "Analyze the attached image and help the user based on what you see.",
     threadId: thread.threadId,
     senderId: params.senderId,
+    requestStartedAtMs: params.requestStartedAtMs,
     imagePaths,
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
@@ -1985,6 +1989,7 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken, messageSt
   return clientId;
 }
 async function processIncomingMessage(params) {
+  const requestStartedAtMs = Date.now();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2001,6 +2006,7 @@ async function processIncomingMessage(params) {
       senderId,
       contextToken,
       text: incoming.text,
+      requestStartedAtMs,
       imagePaths: incoming.imagePaths
     });
     if (!contextToken) {

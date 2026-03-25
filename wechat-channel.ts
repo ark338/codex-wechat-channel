@@ -1616,10 +1616,15 @@ function formatCommandCompleted(item: {
   return lines.join("\n");
 }
 
+function formatElapsedClock(startedAtMs: number): string {
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+  const minutes = Math.floor(elapsedSeconds / 60);
+  const seconds = elapsedSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 function formatIdleHeartbeat(startedAtMs: number): string {
-  const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAtMs) / 1000));
-  const elapsed = formatDurationFromSeconds(elapsedSeconds) ?? `${elapsedSeconds}s`;
-  return `🧠仍在处理中... 已运行 ${elapsed}`;
+  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}`;
 }
 
 async function runRawCodexCommand(params: {
@@ -1998,6 +2003,7 @@ async function runCodexPrompt(params: {
   prompt: string;
   threadId?: string;
   senderId: string;
+  requestStartedAtMs: number;
   imagePaths?: string[];
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
@@ -2043,7 +2049,6 @@ async function runCodexPrompt(params: {
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
-    const startedAtMs = Date.now();
 
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
@@ -2058,7 +2063,7 @@ async function runCodexPrompt(params: {
       }
       clearIdleHeartbeat();
       idleHeartbeatTimer = setTimeout(() => {
-        queueProgressMessage(formatIdleHeartbeat(startedAtMs));
+        queueProgressMessage(formatIdleHeartbeat(params.requestStartedAtMs));
         scheduleIdleHeartbeat();
       }, IDLE_PROGRESS_HEARTBEAT_MS);
     };
@@ -2633,6 +2638,7 @@ async function handleUserMessage(params: {
   senderId: string;
   contextToken?: string;
   text: string;
+  requestStartedAtMs: number;
   imagePaths?: string[];
 }): Promise<string> {
   const senderState = ensureSenderState(sessionStore, params.senderId);
@@ -2666,6 +2672,7 @@ async function handleUserMessage(params: {
       trimmed || "Analyze the attached image and help the user based on what you see.",
     threadId: thread.threadId,
     senderId: params.senderId,
+    requestStartedAtMs: params.requestStartedAtMs,
     imagePaths,
     model: thread.model,
     reasoningEffort: thread.reasoningEffort,
@@ -2735,6 +2742,7 @@ async function processIncomingMessage(params: {
   account: AccountData;
   message: WeixinMessage;
 }): Promise<void> {
+  const requestStartedAtMs = Date.now();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2759,6 +2767,7 @@ async function processIncomingMessage(params: {
       senderId,
       contextToken,
       text: incoming.text,
+      requestStartedAtMs,
       imagePaths: incoming.imagePaths,
     });
 
