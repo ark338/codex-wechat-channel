@@ -76,6 +76,7 @@
 - Fake-Codex regression confirming `🧠仍在处理中...` is emitted after 10 seconds of visible-progress silence and the final reply still arrives afterward
 - Terminal logging now prints every outbound WeChat text message verbatim after a successful `sendmessage` call, making it possible to compare terminal output against what arrived on the phone
 - Idle heartbeat messages now include the current Codex run elapsed time, for example `🧠仍在处理中... 已运行 10s`
+- Progress updates now send `message_state=1` while the final reply still sends `message_state=2`, to avoid WeChat clients treating intermediate updates as the end of the turn
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

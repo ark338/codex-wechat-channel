@@ -51,6 +51,7 @@ var MSG_ITEM_TEXT = 1;
 var MSG_ITEM_IMAGE = 2;
 var MSG_ITEM_VOICE = 3;
 var MSG_TYPE_BOT = 2;
+var MSG_STATE_RUNNING = 1;
 var MSG_STATE_FINISH = 2;
 var LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 function nowIso() {
@@ -1949,7 +1950,7 @@ async function handleUserMessage(params) {
     sandboxMode: thread.sandboxMode,
     onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
       log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
-      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken);
+      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
     } : undefined
   });
   if (run.threadId && run.threadId !== thread.threadId) {
@@ -1960,7 +1961,7 @@ async function handleUserMessage(params) {
   saveSessionStore(sessionStore);
   return run.replyText.trim() || "Codex completed without a reply.";
 }
-async function sendTextMessage(baseUrl, token, to, text, contextToken) {
+async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH) {
   const clientId = `wechat-codex:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   await apiFetch({
     baseUrl,
@@ -1971,7 +1972,7 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken) {
         to_user_id: to,
         client_id: clientId,
         message_type: MSG_TYPE_BOT,
-        message_state: MSG_STATE_FINISH,
+        message_state: messageState,
         item_list: [{ type: MSG_ITEM_TEXT, text_item: { text } }],
         context_token: contextToken
       },
@@ -1980,7 +1981,7 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken) {
     token,
     timeoutMs: 15000
   });
-  logOutgoingText(to, text);
+  logOutgoingText(to, `[state=${messageState}] ${text}`);
   return clientId;
 }
 async function processIncomingMessage(params) {

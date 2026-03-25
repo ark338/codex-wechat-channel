@@ -291,6 +291,7 @@ const MSG_ITEM_TEXT = 1;
 const MSG_ITEM_IMAGE = 2;
 const MSG_ITEM_VOICE = 3;
 const MSG_TYPE_BOT = 2;
+const MSG_STATE_RUNNING = 1;
 const MSG_STATE_FINISH = 2;
 const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
@@ -2681,6 +2682,7 @@ async function handleUserMessage(params: {
               params.senderId,
               message,
               params.contextToken!,
+              MSG_STATE_RUNNING,
             );
           }
         : undefined,
@@ -2702,6 +2704,7 @@ async function sendTextMessage(
   to: string,
   text: string,
   contextToken: string,
+  messageState: number = MSG_STATE_FINISH,
 ): Promise<string> {
   const clientId = `wechat-codex:${Date.now()}-${crypto
     .randomBytes(4)
@@ -2715,7 +2718,7 @@ async function sendTextMessage(
         to_user_id: to,
         client_id: clientId,
         message_type: MSG_TYPE_BOT,
-        message_state: MSG_STATE_FINISH,
+        message_state: messageState,
         item_list: [{ type: MSG_ITEM_TEXT, text_item: { text } }],
         context_token: contextToken,
       },
@@ -2724,7 +2727,7 @@ async function sendTextMessage(
     token,
     timeoutMs: 15_000,
   });
-  logOutgoingText(to, text);
+  logOutgoingText(to, `[state=${messageState}] ${text}`);
   return clientId;
 }
 
