@@ -41,6 +41,11 @@ function logError(msg) {
   process.stderr.write(`[${APP_NAME}] ERROR: ${msg}
 `);
 }
+function logOutgoingText(to, text) {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const body = normalized.split("\n").map((line) => `  ${line}`).join("\n");
+  process.stderr.write(`[${APP_NAME}] Sent to ${to} <<<\n${body}\n[${APP_NAME}] >>>\n`);
+}
 var MSG_TYPE_USER = 1;
 var MSG_ITEM_TEXT = 1;
 var MSG_ITEM_IMAGE = 2;
@@ -1972,6 +1977,7 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken) {
     token,
     timeoutMs: 15000
   });
+  logOutgoingText(to, text);
   return clientId;
 }
 async function processIncomingMessage(params) {

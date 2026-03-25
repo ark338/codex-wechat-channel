@@ -96,6 +96,17 @@ function logError(msg: string) {
   process.stderr.write(`[${APP_NAME}] ERROR: ${msg}\n`);
 }
 
+function logOutgoingText(to: string, text: string) {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const body = normalized
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n");
+  process.stderr.write(
+    `[${APP_NAME}] Sent to ${to} <<<\n${body}\n[${APP_NAME}] >>>\n`,
+  );
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface AccountData {
@@ -2710,6 +2721,7 @@ async function sendTextMessage(
     token,
     timeoutMs: 15_000,
   });
+  logOutgoingText(to, text);
   return clientId;
 }
 
