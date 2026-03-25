@@ -52,6 +52,7 @@ const RETRY_DELAY_MS = 2_000;
 const SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS = 1_500;
 const SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS = 2_500;
 const IDLE_PROGRESS_HEARTBEAT_MS = 10_000;
+const MAX_PROGRESS_MESSAGES_PER_TURN = 8;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_INCOMING_IMAGES = 4;
 const CONTROLLER_COMMAND_PREFIX = "-";
@@ -1723,6 +1724,10 @@ function formatIdleHeartbeat(startedAtMs: number): string {
   return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}`;
 }
 
+function formatProgressCollapsed(startedAtMs: number): string {
+  return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为避免微信推送失败，后续中间消息已省略，等待最终结果。`;
+}
+
 async function runRawCodexCommand(params: {
   cwd: string;
   senderId: string;
@@ -2145,6 +2150,8 @@ async function runCodexPrompt(params: {
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+    let forwardedProgressMessages = 0;
+    let progressCollapsed = false;
 
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
@@ -2165,12 +2172,28 @@ async function runCodexPrompt(params: {
     };
 
     const queueProgressMessage = (message: string) => {
-      if (!params.onProgressMessage || !message.trim()) {
+      if (!params.onProgressMessage || !message.trim() || progressCollapsed) {
         return;
       }
-      scheduleIdleHeartbeat();
+
+      let outboundMessage = message.trim();
+      let shouldScheduleHeartbeat = true;
+      if (forwardedProgressMessages >= MAX_PROGRESS_MESSAGES_PER_TURN - 1) {
+        outboundMessage = formatProgressCollapsed(params.requestStartedAtMs);
+        progressCollapsed = true;
+        shouldScheduleHeartbeat = false;
+        clearIdleHeartbeat();
+        log(
+          `[wechat-channel.ts][2026-03-23] Collapsing further progress updates for ${params.senderId} after ${forwardedProgressMessages} messages to stay within the observed WeChat push limit.`,
+        );
+      }
+
+      if (shouldScheduleHeartbeat) {
+        scheduleIdleHeartbeat();
+      }
+      forwardedProgressMessages += 1;
       progressDispatch = progressDispatch
-        .then(() => params.onProgressMessage?.(message))
+        .then(() => params.onProgressMessage?.(outboundMessage))
         .catch((err) => {
           logError(
             `[wechat-channel.ts][2026-03-23] Failed to forward progress update for ${params.senderId}: ${String(err)}`,
