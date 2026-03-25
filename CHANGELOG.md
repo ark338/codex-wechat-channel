@@ -42,6 +42,7 @@
 - Added incoming WeChat image support by downloading and decrypting image attachments from the iLink CDN, saving them as temporary local files, and forwarding them to Codex via `codex exec --image`.
 - Kept the first media scope intentionally narrow: incoming images only. File, video, and outbound-media support remain out of scope for now.
 - Fixed the image+resume argument order so existing Codex threads now receive image attachments with `codex exec resume --image ... <thread_id> <prompt>` instead of accidentally falling back to stdin prompt mode.
+- Refined `/ct` so it now shows `编号 | project | thread`, using each Codex thread's persisted `cwd` from `~/.codex/state_5.sqlite` to derive a more useful project name for phone-side switching.
 
 ### Verification
 - `npm run build`
@@ -66,6 +67,7 @@
 - Fake image-ingest test confirming a WeChat image item is decrypted from CDN metadata into a temporary local file and preserved through the message parsing path
 - Fake-Codex argument test confirming `runCodexPrompt` now appends `--image <path>` for incoming WeChat image attachments
 - Real Codex CLI parse check confirming the resume path no longer prints `Reading prompt from stdin...` when `--image` is used with a prompt
+- Local `/ct` verification against the operator's real `~/.codex/session_index.jsonl` and `~/.codex/state_5.sqlite`, confirming entries render as `project | thread`
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.

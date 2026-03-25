@@ -151,7 +151,7 @@ npx wechat-codex-channel start
 - `/th` (`threads`)
   - 列出当前微信用户在这个控制器里的本地 thread
 - `/ct` (`codex threads`)
-  - 列出本机 Codex 的全局 thread，并附带编号
+  - 列出本机 Codex 的全局 thread，并显示为 `编号 | project | thread`
 - `/sw <name|index|thread_id>` (`switch`)
   - 按本地 thread 名切换
   - 或按 `/ct` 的编号接入一个现成的 Codex thread

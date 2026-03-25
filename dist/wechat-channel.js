@@ -627,7 +627,7 @@ function helpText() {
     "/h (help) - show this help",
     "/n <name> (new thread) - create a local thread and switch to it",
     "/th (threads) - list local threads managed by this WeChat controller",
-    "/ct (codex threads) - list numbered Codex global threads from ~/.codex/session_index.jsonl",
+    "/ct (codex threads) - list numbered Codex global threads as project | thread",
     "/sw <name|index|thread_id> (switch) - switch local thread by name, or attach a Codex global thread by index/id",
     "/w (where) - show active thread, cwd, model, effort, sandbox, and Codex thread id",
     "/i (info) - show active thread info, current runtime usage, quota, sandbox, and Codex thread metadata",
@@ -690,7 +690,16 @@ function loadCodexSessionIndex() {
     } catch {}
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  return sessions;
+  const runtimeRows = loadCodexRuntimeRows(sessions.map((session) => session.id));
+  return sessions.map((session) => {
+    const runtimeRow = runtimeRows.get(session.id);
+    const cwd = runtimeRow?.cwd?.trim() || void 0;
+    return {
+      ...session,
+      projectName: formatProjectName(cwd),
+      cwd
+    };
+  });
 }
 function listCodexThreads() {
   try {
@@ -703,7 +712,7 @@ function listCodexThreads() {
     }
     return [
       `Codex global threads (${sessions.length}):`,
-      ...sessions.map((session, index) => `${index + 1}. ${session.updatedAt} | ${session.threadName} | ${session.id}`)
+      ...sessions.map((session, index) => `${index + 1}. ${session.projectName ?? "(unknown project)"} | ${session.threadName}`)
     ].join(`
 `);
   } catch (err) {
@@ -906,6 +915,44 @@ function loadCodexRuntimeRow(threadId) {
   } catch (err) {
     return { error: `Failed to parse sqlite3 JSON: ${String(err)}` };
   }
+}
+function loadCodexRuntimeRows(threadIds) {
+  const rows = /* @__PURE__ */ new Map();
+  const uniqueIds = [...new Set(threadIds.filter((threadId) => threadId.trim()))];
+  if (!uniqueIds.length || !fs.existsSync(CODEX_STATE_DB_FILE)) {
+    return rows;
+  }
+  const sql = [
+    "select",
+    "  id, title, cwd, tokens_used, model, reasoning_effort,",
+    "  approval_mode, sandbox_policy, updated_at, cli_version, rollout_path",
+    "from threads",
+    `where id in (${uniqueIds.map((threadId) => `'${escapeSqlValue(threadId)}'`).join(", ")})`,
+    ";"
+  ].join(" ");
+  const result = spawnSync("sqlite3", ["-json", CODEX_STATE_DB_FILE, sql], {
+    encoding: "utf-8"
+  });
+  if (result.error || result.status !== 0) {
+    return rows;
+  }
+  try {
+    const parsed = JSON.parse(result.stdout || "[]");
+    for (const row of parsed) {
+      if (row.id) {
+        rows.set(row.id, row);
+      }
+    }
+  } catch {}
+  return rows;
+}
+function formatProjectName(cwd) {
+  if (!cwd?.trim()) {
+    return "(unknown project)";
+  }
+  const normalized = cwd.trim().replace(/[\\/]+$/, "");
+  const base = path.basename(normalized);
+  return base || normalized;
 }
 function readLatestTokenSnapshot(rolloutPath) {
   if (!rolloutPath || !fs.existsSync(rolloutPath)) {
