@@ -96,15 +96,19 @@ function logError(msg: string) {
   process.stderr.write(`[${APP_NAME}] ERROR: ${msg}\n`);
 }
 
-function logOutgoingText(to: string, text: string) {
+function logOutgoingText(to: string, clientId: string, text: string) {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const body = normalized
     .split("\n")
     .map((line) => `  ${line}`)
     .join("\n");
   process.stderr.write(
-    `[${APP_NAME}] Sent to ${to} <<<\n${body}\n[${APP_NAME}] >>>\n`,
+    `[${APP_NAME}] Sent to ${to} [client_id=${clientId}] <<<\n${body}\n[${APP_NAME}] >>>\n`,
   );
+}
+
+function makeWechatClientId(): string {
+  return `wechat-codex:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -2639,6 +2643,7 @@ async function handleUserMessage(params: {
   contextToken?: string;
   text: string;
   requestStartedAtMs: number;
+  replyClientId?: string;
   imagePaths?: string[];
 }): Promise<string> {
   const senderState = ensureSenderState(sessionStore, params.senderId);
@@ -2690,6 +2695,7 @@ async function handleUserMessage(params: {
               message,
               params.contextToken!,
               MSG_STATE_RUNNING,
+              params.replyClientId,
             );
           }
         : undefined,
@@ -2712,10 +2718,8 @@ async function sendTextMessage(
   text: string,
   contextToken: string,
   messageState: number = MSG_STATE_FINISH,
+  clientId: string = makeWechatClientId(),
 ): Promise<string> {
-  const clientId = `wechat-codex:${Date.now()}-${crypto
-    .randomBytes(4)
-    .toString("hex")}`;
   await apiFetch({
     baseUrl,
     endpoint: "ilink/bot/sendmessage",
@@ -2734,7 +2738,7 @@ async function sendTextMessage(
     token,
     timeoutMs: 15_000,
   });
-  logOutgoingText(to, `[state=${messageState}] ${text}`);
+  logOutgoingText(to, clientId, `[state=${messageState}] ${text}`);
   return clientId;
 }
 
@@ -2743,6 +2747,7 @@ async function processIncomingMessage(params: {
   message: WeixinMessage;
 }): Promise<void> {
   const requestStartedAtMs = Date.now();
+  const replyClientId = makeWechatClientId();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2768,6 +2773,7 @@ async function processIncomingMessage(params: {
       contextToken,
       text: incoming.text,
       requestStartedAtMs,
+      replyClientId,
       imagePaths: incoming.imagePaths,
     });
 
@@ -2782,6 +2788,8 @@ async function processIncomingMessage(params: {
       senderId,
       response,
       contextToken,
+      MSG_STATE_FINISH,
+      replyClientId,
     );
   } finally {
     cleanupTemporaryFiles(incoming.imagePaths);

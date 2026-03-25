@@ -41,10 +41,13 @@ function logError(msg) {
   process.stderr.write(`[${APP_NAME}] ERROR: ${msg}
 `);
 }
-function logOutgoingText(to, text) {
+function logOutgoingText(to, clientId, text) {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const body = normalized.split("\n").map((line) => `  ${line}`).join("\n");
-  process.stderr.write(`[${APP_NAME}] Sent to ${to} <<<\n${body}\n[${APP_NAME}] >>>\n`);
+  process.stderr.write(`[${APP_NAME}] Sent to ${to} [client_id=${clientId}] <<<\n${body}\n[${APP_NAME}] >>>\n`);
+}
+function makeWechatClientId() {
+  return `wechat-codex:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
 }
 var MSG_TYPE_USER = 1;
 var MSG_ITEM_TEXT = 1;
@@ -1954,7 +1957,7 @@ async function handleUserMessage(params) {
     sandboxMode: thread.sandboxMode,
     onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
       log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
-      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
+      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING, params.replyClientId);
     } : undefined
   });
   if (run.threadId && run.threadId !== thread.threadId) {
@@ -1965,8 +1968,7 @@ async function handleUserMessage(params) {
   saveSessionStore(sessionStore);
   return run.replyText.trim() || "Codex completed without a reply.";
 }
-async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH) {
-  const clientId = `wechat-codex:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH, clientId = makeWechatClientId()) {
   await apiFetch({
     baseUrl,
     endpoint: "ilink/bot/sendmessage",
@@ -1985,11 +1987,12 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken, messageSt
     token,
     timeoutMs: 15000
   });
-  logOutgoingText(to, `[state=${messageState}] ${text}`);
+  logOutgoingText(to, clientId, `[state=${messageState}] ${text}`);
   return clientId;
 }
 async function processIncomingMessage(params) {
   const requestStartedAtMs = Date.now();
+  const replyClientId = makeWechatClientId();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2007,13 +2010,14 @@ async function processIncomingMessage(params) {
       contextToken,
       text: incoming.text,
       requestStartedAtMs,
+      replyClientId,
       imagePaths: incoming.imagePaths
     });
     if (!contextToken) {
       logError(`No context token for ${senderId}; skipping reply.`);
       return;
     }
-    await sendTextMessage(params.account.baseUrl, params.account.token, senderId, response, contextToken);
+    await sendTextMessage(params.account.baseUrl, params.account.token, senderId, response, contextToken, MSG_STATE_FINISH, replyClientId);
   } finally {
     cleanupTemporaryFiles(incoming.imagePaths);
   }

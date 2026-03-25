@@ -78,6 +78,7 @@
 - Idle heartbeat messages now include the current Codex run elapsed time, for example `🧠仍在处理中... 已运行 10s`
 - Progress updates now send `message_state=1` while the final reply still sends `message_state=2`, to avoid WeChat clients treating intermediate updates as the end of the turn
 - Idle heartbeat timing now starts when the inbound WeChat message is received, and the heartbeat displays real elapsed runtime as `m:ss` instead of rounded `10s`-style seconds
+- Progress and final messages for the same turn now reuse one `client_id`, with intermediate updates sent as `message_state=1` and the closing answer sent as `message_state=2`, matching the expected streaming shape more closely
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
