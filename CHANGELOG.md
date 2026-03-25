@@ -18,6 +18,7 @@
 - Remove `.mcp.json` and Claude channel startup instructions from the user-facing entry points.
 
 ### Issues Found and Fixes
+- Changed the WeChat controller command prefix from `/` to `-` so `/...` messages are no longer intercepted by the bridge and can pass through to Codex.
 - The original build script required a global `bun` binary; switched it to `npx --yes bun` so `npm run build` works on machines that only have Node and npm.
 - The first sync-buffer persistence attempt wrote JSON-quoted strings; fixed it to write the raw long-poll buffer text.
 - `/threads` originally looked like it should list Codex global threads, but it actually listed only the controller-managed threads for the current WeChat sender; added `/codex-threads` and clarified the help text.
@@ -45,6 +46,7 @@
 - Refined `/ct` so it now shows `编号 | project | thread`, using each Codex thread's persisted `cwd` from `~/.codex/state_5.sqlite` to derive a more useful project name for phone-side switching.
 
 ### Verification
+- Local command-routing check confirming `-h` still returns controller help while `/help` is no longer intercepted by the WeChat bridge
 - `npm run build`
 - `node cli.mjs help`
 - `node cli.mjs install`

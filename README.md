@@ -88,7 +88,7 @@ npx wechat-codex-channel setup
 兼容说明：
 
 - 如果旧的 Claude 版本已经登录过，程序也会兼容读取：
-  - `~/.claude/channels/wechat/account.json`
+  - `~/.claude/channels-wechat/account.json`
 
 ### 3. 在目标仓库目录启动
 
@@ -104,7 +104,7 @@ npx wechat-codex-channel start
 如果你是在别的目录启动的，也可以在微信里再改：
 
 ```text
-/cd /path/to/your/repo
+-cd /path/to/your/repo
 ```
 
 ## 首次使用建议
@@ -112,27 +112,27 @@ npx wechat-codex-channel start
 启动后，建议先在微信里按这个顺序试：
 
 ```text
-/h
-/i
-/n wechat_codex
-/cd /path/to/your/repo
-/m gpt-5.4
-/e xh
-/sb ws
-/tg on
+-h
+-i
+-n wechat_codex
+-cd /path/to/your/repo
+-m gpt-5.4
+-e xh
+-sb ws
+-tg on
 帮我看看这个仓库现在有几个文件
 ```
 
 这串动作分别在做：
 
-- `/h`：`help`
-- `/i`：`info`，确认当前 active thread、模型、强度、sandbox、用量
-- `/n wechat_codex`：`new thread`，建一个本地 thread
-- `/cd ...`：`change directory`，把这个 thread 绑定到目标仓库目录
-- `/m gpt-5.4`：`model`，设置模型
-- `/e xh`：`effort`，设置 reasoning effort 为 `xhigh`
-- `/sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
-- `/tg on`：`thinking`，打开 reasoning summary 和执行过程转发
+- `-h`：`help`
+- `-i`：`info`，确认当前 active thread、模型、强度、sandbox、用量
+- `-n wechat_codex`：`new thread`，建一个本地 thread
+- `-cd ...`：`change directory`，把这个 thread 绑定到目标仓库目录
+- `-m gpt-5.4`：`model`，设置模型
+- `-e xh`：`effort`，设置 reasoning effort 为 `xhigh`
+- `-sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
+- `-tg on`：`thinking`，打开 reasoning summary 和执行过程转发
 - 最后一条普通文本：真正发给 Codex
 
 图片输入补充：
@@ -142,25 +142,28 @@ npx wechat-codex-channel start
 
 ## 微信命令说明
 
+控制器命令前缀已经改成 `-`。以 `/` 开头的消息不会再被这层桥接器拦截，而是直接透传给 Codex。
+
+
 ### 线程与上下文
 
-- `/h` (`help`)
+- `-h` (`help`)
   - 显示帮助
-- `/n <name>` (`new thread`)
+- `-n <name>` (`new thread`)
   - 创建一个本地 thread 并切过去
-- `/th` (`threads`)
+- `-th` (`threads`)
   - 列出当前微信用户在这个控制器里的本地 thread
-- `/ct` (`codex threads`)
+- `-ct` (`codex threads`)
   - 列出本机 Codex 的全局 thread，并显示为 `编号 | project | thread`
-- `/sw <name|index|thread_id>` (`switch`)
+- `-sw <name|index|thread_id>` (`switch`)
   - 按本地 thread 名切换
-  - 或按 `/ct` 的编号接入一个现成的 Codex thread
+  - 或按 `-ct` 的编号接入一个现成的 Codex thread
   - 或直接按 Codex thread id 接入
-- `/w` (`where`)
+- `-w` (`where`)
   - 显示当前 active thread 的精简配置
-- `/i` (`info`)
+- `-i` (`info`)
   - 显示当前 active thread 的详细信息
-- `/rs` (`reset`)
+- `-rs` (`reset`)
   - 清空当前 local thread 绑定的 Codex thread id
   - 下一条普通消息会新开一个 Codex thread
 
@@ -173,47 +176,47 @@ npx wechat-codex-channel start
 
 ### 执行环境
 
-- `/cd <path>` (`change directory`)
+- `-cd <path>` (`change directory`)
   - 设置当前 active thread 的 `cwd`
-- `/m <model|default>` (`model`)
+- `-m <model|default>` (`model`)
   - 设置或清空当前 thread 的默认模型
-- `/e <n|min|l|m|h|xh|default>` (`effort`)
+- `-e <n|min|l|m|h|xh|default>` (`effort`)
   - 设置或清空当前 thread 的 reasoning effort
-- `/sb <ro|ws|dfa>` (`sandbox`)
+- `-sb <ro|ws|dfa>` (`sandbox`)
   - 设置当前 thread 的 sandbox
   - `ro` = `read-only`
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
-- `/tg <on|off>` (`thinking`)
+- `-tg <on|off>` (`thinking`)
   - 打开或关闭当前 thread 的 reasoning summary 和执行过程转发
   - 可能转发的内容包括：思考摘要、执行中的命令、命令结果、任务中的中间过程播报
   - 只有当 Codex 这轮真的产生了对应事件时，微信里才会收到这些中间消息
   - 这不是 1:1 复刻桌面端 UI 提示；控制器只转发 `codex exec --json` 实际发出的结构化事件
-- `/cfg` (`config`)
+- `-cfg` (`config`)
   - 查看当前 thread 的执行配置
 
 ### 原生 CLI 桥接
 
-- `/cm <raw codex args>` (`codex command`)
+- `-cm <raw codex args>` (`codex command`)
   - 直接在当前 `cwd` 下执行 `codex <args>`
 
 例子：
 
 ```text
-/cm review --uncommitted
-/cm features
-/cm help resume
+-cm review --uncommitted
+-cm features
+-cm help resume
 ```
 
 风险说明：
 
-- `/cm` 只适合低频管理或调试
+- `-cm` 只适合低频管理或调试
 - 交互式命令可能卡住、超时或表现与 TUI 不一致
 - 有副作用的命令会真的执行
 
-## `/w` 和 `/i` 的区别
+## `-w` 和 `-i` 的区别
 
-`/w` 是精简版，适合快速看当前 thread：
+`-w` 是精简版，适合快速看当前 thread：
 
 ```text
 active=wechat_codex
@@ -225,7 +228,7 @@ sandbox=workspace-write
 thinking=on
 ```
 
-`/i` 是详细版，除了上面的本地配置，还会补这些信息：
+`-i` 是详细版，除了上面的本地配置，还会补这些信息：
 
 - 当前绑定的 Codex thread id
 - thinking summary 是否开启
@@ -271,9 +274,9 @@ thinking=on
 ~/.codex/session_index.jsonl
 ```
 
-`/ct` 列的是这一层。
+`-ct` 列的是这一层。
 
-`/sw 13` 的意思是：把 `/ct` 里第 13 个 Codex 全局 thread 接到当前微信控制器里。
+`-sw 13` 的意思是：把 `-ct` 里第 13 个 Codex 全局 thread 接到当前微信控制器里。
 
 ## 模型、强度、sandbox 如何生效
 
@@ -291,11 +294,11 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 
 这意味着：
 
-- `/m`、`/e`、`/sb` 是**线程级持久设置**
-- `/tg` 也是**线程级持久设置**
+- `-m`、`-e`、`-sb` 是**线程级持久设置**
+- `-tg` 也是**线程级持久设置**
 - 不是只对下一条消息生效
 
-如果 `/tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的中间事件发到微信。
+如果 `-tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的中间事件发到微信。
 
 当前会转发的主要类型是：
 
@@ -315,9 +318,9 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 
 目前最接近的替代方式是：
 
-- 先用 `/sb ro` 限制成只读
-- 或用 `/sb ws` 允许工作区写入
-- 或在你明确接受风险时用 `/sb dfa`
+- 先用 `-sb ro` 限制成只读
+- 或用 `-sb ws` 允许工作区写入
+- 或在你明确接受风险时用 `-sb dfa`
 
 ## 持久化文件
 
@@ -334,20 +337,20 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 
 ## 常见问题
 
-### 1. `/th` 里看到的目录不对
+### 1. `-th` 里看到的目录不对
 
-说明你在错误的目录启动了 `npx wechat-codex-channel start`，或者还没对当前 thread 执行 `/cd`。
+说明你在错误的目录启动了 `npx wechat-codex-channel start`，或者还没对当前 thread 执行 `-cd`。
 
-### 2. `/th` 里显示 `thread=pending`
+### 2. `-th` 里显示 `thread=pending`
 
 这是正常的。表示这个本地 thread 还没真正跑过一次 Codex。发一条普通文本后才会得到真实的 Codex `thread_id`。
 
-### 3. `/ct` 能看到全局 thread，但 `/sw 13` 后上下文不对
+### 3. `-ct` 能看到全局 thread，但 `-sw 13` 后上下文不对
 
 因为接入全局 Codex thread 时，本地 `cwd` 会沿用当前 active thread 的 `cwd`。如果仓库目录不对，接着发：
 
 ```text
-/cd /path/to/the/right/repo
+-cd /path/to/the/right/repo
 ```
 
 ### 4. 更新代码后微信里还是旧命令
@@ -358,7 +361,7 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 npx wechat-codex-channel start
 ```
 
-### 5. `/cm` 失败了
+### 5. `-cm` 失败了
 
 优先检查：
 
@@ -371,16 +374,16 @@ npx wechat-codex-channel start
 推荐的基础验证流程：
 
 1. 在目标仓库目录执行 `npx wechat-codex-channel start`
-2. 微信里发送 `/h`
-3. 发送 `/i`
-4. 发送 `/n test_thread`
-5. 发送 `/cd /path/to/repo`
-6. 发送 `/m gpt-5.4`
-7. 发送 `/e xh`
-8. 发送 `/sb ws`
+2. 微信里发送 `-h`
+3. 发送 `-i`
+4. 发送 `-n test_thread`
+5. 发送 `-cd /path/to/repo`
+6. 发送 `-m gpt-5.4`
+7. 发送 `-e xh`
+8. 发送 `-sb ws`
 9. 发送一条普通文本任务
-10. 发送 `/ct`
-11. 再试 `/sw <index>`
+10. 发送 `-ct`
+11. 再试 `-sw <index>`
 
 如果这些都正常，这个桥就基本可用了。
 

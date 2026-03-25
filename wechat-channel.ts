@@ -52,6 +52,39 @@ const RETRY_DELAY_MS = 2_000;
 const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_INCOMING_IMAGES = 4;
+const CONTROLLER_COMMAND_PREFIX = "-";
+const CONTROLLER_COMMANDS = new Set([
+  "-help",
+  "-h",
+  "-new",
+  "-n",
+  "-switch",
+  "-sw",
+  "-threads",
+  "-th",
+  "-ct",
+  "-where",
+  "-w",
+  "-info",
+  "-i",
+  "-cwd",
+  "-cd",
+  "-m",
+  "-e",
+  "-sb",
+  "-thinking",
+  "-tg",
+  "-cfg",
+  "-remind",
+  "-rm",
+  "-reminders",
+  "-rl",
+  "-remind-cancel",
+  "-rc",
+  "-cm",
+  "-reset",
+  "-rs",
+]);
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 
@@ -378,6 +411,20 @@ function splitCliArgs(input: string): string[] {
   }
 
   return args;
+}
+
+function extractControllerCommandToken(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const spaceIndex = trimmed.indexOf(" ");
+  return (spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex)).toLowerCase();
+}
+
+function isControllerCommandText(input: string): boolean {
+  const token = extractControllerCommandToken(input);
+  return CONTROLLER_COMMANDS.has(token);
 }
 
 function normalizeReasoningEffort(input: unknown): ModelReasoningEffort | undefined {
@@ -910,7 +957,7 @@ function makeUniqueThreadName(senderState: SenderState, baseName: string): strin
 
 function setActiveThread(senderState: SenderState, name: string): string {
   if (!senderState.threads[name]) {
-    return `Thread "${name}" does not exist. Use /new ${name} to create it.`;
+    return `Thread "${name}" does not exist. Use -new ${name} to create it.`;
   }
   senderState.activeThreadName = name;
   senderState.updatedAt = nowIso();
@@ -919,10 +966,10 @@ function setActiveThread(senderState: SenderState, name: string): string {
 
 function createNewThread(senderState: SenderState, name: string): string {
   if (!name) {
-    return "Usage: /new <name>";
+    return "Usage: -new <name>";
   }
   if (senderState.threads[name]) {
-    return `Thread "${name}" already exists. Use /switch ${name} instead.`;
+    return `Thread "${name}" already exists. Use -switch ${name} instead.`;
   }
   senderState.threads[name] = createThreadRecord(name, getActiveThread(senderState).cwd);
   senderState.activeThreadName = name;
@@ -940,7 +987,7 @@ function resetActiveThread(senderState: SenderState): string {
 
 function updateThreadCwd(senderState: SenderState, cwdArg: string): string {
   if (!cwdArg) {
-    return "Usage: /cwd <path>";
+    return "Usage: -cwd <path>";
   }
   const nextCwd = expandPath(cwdArg);
   if (!fs.existsSync(nextCwd) || !fs.statSync(nextCwd).isDirectory()) {
@@ -956,47 +1003,48 @@ function updateThreadCwd(senderState: SenderState, cwdArg: string): string {
 function helpText(): string {
   return [
     "WeChat Codex quick guide:",
-    "/h (help) - show this help",
-    "/n <name> (new thread) - create a local thread and switch to it",
-    "/th (threads) - list local threads managed by this WeChat controller",
-    "/ct (codex threads) - list numbered Codex global threads as project | thread",
-    "/sw <name|index|thread_id> (switch) - switch local thread by name, or attach a Codex global thread by index/id",
-    "/w (where) - show active thread, cwd, model, effort, sandbox, and Codex thread id",
-    "/i (info) - show active thread info, current runtime usage, quota, sandbox, and Codex thread metadata",
-    "/cd <path> (change directory) - set the active thread cwd",
-    "/m <model|default> (model) - set or clear the active thread default model",
-    "/e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
-    "/sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "/tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
-    "/cfg (config) - show the active thread execution config",
-    "/rs (reset) - clear the Codex thread id for the active thread",
-    "/rm <delay> <text> (remind) - schedule a WeChat reminder, e.g. /rm 5m 喝水",
-    "/rl (reminders) - list pending reminders for this WeChat sender",
-    "/rc <index|id> (remind cancel) - cancel a pending reminder",
-    "/cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
+    "-h (help) - show this help",
+    "-n <name> (new thread) - create a local thread and switch to it",
+    "-th (threads) - list local threads managed by this WeChat controller",
+    "-ct (codex threads) - list numbered Codex global threads as project | thread",
+    "-sw <name|index|thread_id> (switch) - switch local thread by name, or attach a Codex global thread by index/id",
+    "-w (where) - show active thread, cwd, model, effort, sandbox, and Codex thread id",
+    "-i (info) - show active thread info, current runtime usage, quota, sandbox, and Codex thread metadata",
+    "-cd <path> (change directory) - set the active thread cwd",
+    "-m <model|default> (model) - set or clear the active thread default model",
+    "-e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
+    "-sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
+    "-tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
+    "-cfg (config) - show the active thread execution config",
+    "-rs (reset) - clear the Codex thread id for the active thread",
+    "-rm <delay> <text> (remind) - schedule a WeChat reminder, e.g. -rm 5m 喝水",
+    "-rl (reminders) - list pending reminders for this WeChat sender",
+    "-rc <index|id> (remind cancel) - cancel a pending reminder",
+    "-cm <raw codex args> (codex command) - run raw Codex CLI arguments in the active cwd",
     "",
     "Examples:",
-    "/ct",
-    "/sw 13",
-    "/i",
-    "/m gpt-5.4",
-    "/e xh",
-    "/sb ws",
-    "/tg on",
-    "/cd ~/work/my-repo",
-    "/rm 5m 喝水",
-    "/rl",
-    "/cm review --uncommitted",
+    "-ct",
+    "-sw 13",
+    "-i",
+    "-m gpt-5.4",
+    "-e xh",
+    "-sb ws",
+    "-tg on",
+    "-cd ~/work/my-repo",
+    "-rm 5m 喝水",
+    "-rl",
+    "-cm review --uncommitted",
     "",
     "Risk:",
-    "/cm runs raw Codex CLI arguments. Interactive or long-running commands may fail, timeout, or do something expensive. Use it carefully.",
-    "Live approve/reject during a running Codex exec is not supported by this bridge. Use /sb to pre-set a safer sandbox instead.",
+    "-cm runs raw Codex CLI arguments. Interactive or long-running commands may fail, timeout, or do something expensive. Use it carefully.",
+    "Live approve/reject during a running Codex exec is not supported by this bridge. Use -sb to pre-set a safer sandbox instead.",
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If /tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
+    "If -tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
     "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn.",
-    "Reminder delays default to minutes when you send a bare number, so '/rm 5 喝水' means 5 minutes.",
+    "Reminder delays default to minutes when you send a bare number, so '-rm 5 喝水' means 5 minutes.",
+    "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex.",
   ].join("\n");
 }
 
@@ -1070,7 +1118,7 @@ function attachCodexThreadToSender(
 ): string {
   const trimmed = selector.trim();
   if (!trimmed) {
-    return "Usage: /switch <name|index|thread_id>";
+    return "Usage: -switch <name|index|thread_id>";
   }
 
   const existingLocal = senderState.threads[trimmed];
@@ -1137,7 +1185,7 @@ function setThreadModel(senderState: SenderState, modelArg: string): string {
   const thread = getActiveThread(senderState);
   const normalized = normalizeSmartQuotes(modelArg).trim();
   if (!normalized) {
-    return "Usage: /m <model|default>";
+    return "Usage: -m <model|default>";
   }
 
   if (["clear", "default", "unset"].includes(normalized.toLowerCase())) {
@@ -1156,7 +1204,7 @@ function setThreadModel(senderState: SenderState, modelArg: string): string {
     return [
       `Model ${normalized} does not support effort ${thread.reasoningEffort}.`,
       `Allowed efforts: ${allowedEfforts.join(", ")}`,
-      "Change effort first with /e, or use /e default to clear it.",
+      "Change effort first with -e, or use -e default to clear it.",
     ].join("\n");
   }
 
@@ -1182,7 +1230,7 @@ function setThreadReasoningEffort(senderState: SenderState, effortArg: string): 
   const thread = getActiveThread(senderState);
   const raw = normalizeSmartQuotes(effortArg).trim();
   if (!raw) {
-    return "Usage: /e <n|min|l|m|h|xh|default>";
+    return "Usage: -e <n|min|l|m|h|xh|default>";
   }
 
   if (["clear", "default", "unset"].includes(raw.toLowerCase())) {
@@ -1226,7 +1274,7 @@ function setThreadSandboxMode(senderState: SenderState, sandboxArg: string): str
   const thread = getActiveThread(senderState);
   const normalized = normalizeSandboxMode(normalizeSmartQuotes(sandboxArg).trim());
   if (!normalized) {
-    return "Usage: /sb <ro|ws|dfa>";
+    return "Usage: -sb <ro|ws|dfa>";
   }
 
   thread.sandboxMode = normalized;
@@ -1245,7 +1293,7 @@ function setThreadThinkingMode(senderState: SenderState, toggleArg: string): str
   const thread = getActiveThread(senderState);
   const normalized = normalizeBooleanSwitch(toggleArg);
   if (normalized === undefined) {
-    return "Usage: /tg <on|off>";
+    return "Usage: -tg <on|off>";
   }
 
   thread.thinkingEnabled = normalized;
@@ -1485,7 +1533,7 @@ function buildThreadInfo(senderState: SenderState): string {
   }
 
   lines.push(
-    "approval_note=live approve/reject during a running Codex exec is not supported by this bridge; use /sb to pre-set the sandbox",
+    "approval_note=live approve/reject during a running Codex exec is not supported by this bridge; use -sb to pre-set the sandbox",
   );
   return lines.join("\n");
 }
@@ -1569,13 +1617,13 @@ async function runRawCodexCommand(params: {
   try {
     parsedArgs = splitCliArgs(params.rawArgs);
   } catch (err) {
-    return `Invalid /cm command: ${String(err)}`;
+    return `Invalid -cm command: ${String(err)}`;
   }
 
   if (!parsedArgs.length) {
     return [
-      "Usage: /cm <raw codex args>",
-      "Risk: /cm runs raw Codex CLI arguments in the active cwd. Interactive or long-running commands may fail or timeout.",
+      "Usage: -cm <raw codex args>",
+      "Risk: -cm runs raw Codex CLI arguments in the active cwd. Interactive or long-running commands may fail or timeout.",
     ].join("\n");
   }
 
@@ -1620,7 +1668,7 @@ async function runRawCodexCommand(params: {
       const cleanedStdout = stripAnsi(stdout).trim();
       const cleanedStderr = stripAnsi(stderr).trim();
       const sections = [
-        "Risk: /cm runs raw Codex CLI arguments. Interactive, long-running, or side-effecting commands may behave differently from the Codex app/CLI TUI.",
+        "Risk: -cm runs raw Codex CLI arguments. Interactive, long-running, or side-effecting commands may behave differently from the Codex app/CLI TUI.",
         `cwd=${params.cwd}`,
         `command=codex ${parsedArgs.join(" ")}`,
         timedOut ? "status=timed out after 45s" : `status=exit ${code ?? "unknown"}`,
@@ -2315,7 +2363,7 @@ function findPendingReminder(senderId: string, query: string): ReminderRecord | 
 
 function cancelReminder(senderId: string, query: string): string {
   if (!query.trim()) {
-    return "Usage: /rc <index|id>";
+    return "Usage: -rc <index|id>";
   }
   const reminder = findPendingReminder(senderId, query);
   if (!reminder) {
@@ -2414,12 +2462,12 @@ function createReminder(params: {
 }): string {
   const trimmed = normalizeSmartQuotes(params.argText).trim();
   if (!trimmed) {
-    return "Usage: /rm <delay> <message>. Example: /rm 5m 喝水";
+    return "Usage: -rm <delay> <message>. Example: -rm 5m 喝水";
   }
 
   const firstSpace = trimmed.indexOf(" ");
   if (firstSpace === -1) {
-    return "Usage: /rm <delay> <message>. Example: /rm 5m 喝水";
+    return "Usage: -rm <delay> <message>. Example: -rm 5m 喝水";
   }
 
   const delayText = trimmed.slice(0, firstSpace).trim();
@@ -2472,22 +2520,22 @@ async function handleCommand(params: {
     spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
 
   switch (command) {
-    case "/help":
-    case "/h":
+    case "-help":
+    case "-h":
       return helpText();
-    case "/new":
-    case "/n":
+    case "-new":
+    case "-n":
       return createNewThread(params.senderState, argText);
-    case "/switch":
-    case "/sw":
+    case "-switch":
+    case "-sw":
       return attachCodexThreadToSender(params.senderState, argText);
-    case "/threads":
-    case "/th":
+    case "-threads":
+    case "-th":
       return listThreads(params.senderState);
-    case "/ct":
+    case "-ct":
       return listCodexThreads();
-    case "/where":
-    case "/w": {
+    case "-where":
+    case "-w": {
       const thread = getActiveThread(params.senderState);
       ensureRunnableThreadCwd(thread, params.senderId);
       return formatThreadConfig({
@@ -2495,44 +2543,44 @@ async function handleCommand(params: {
         threadId: thread.threadId ? shortThreadId(thread.threadId) : "pending",
       });
     }
-    case "/info":
-    case "/i": {
+    case "-info":
+    case "-i": {
       const thread = getActiveThread(params.senderState);
       ensureRunnableThreadCwd(thread, params.senderId);
       return buildThreadInfo(params.senderState);
     }
-    case "/cwd":
-    case "/cd":
+    case "-cwd":
+    case "-cd":
       return updateThreadCwd(params.senderState, argText);
-    case "/m":
+    case "-m":
       return setThreadModel(params.senderState, argText);
-    case "/e":
+    case "-e":
       return setThreadReasoningEffort(params.senderState, argText);
-    case "/sb":
+    case "-sb":
       return setThreadSandboxMode(params.senderState, argText);
-    case "/thinking":
-    case "/tg":
+    case "-thinking":
+    case "-tg":
       return setThreadThinkingMode(params.senderState, argText);
-    case "/cfg": {
+    case "-cfg": {
       const thread = getActiveThread(params.senderState);
       ensureRunnableThreadCwd(thread, params.senderId);
       return formatThreadConfig(thread);
     }
-    case "/remind":
-    case "/rm":
+    case "-remind":
+    case "-rm":
       return createReminder({
         account: params.account,
         senderId: params.senderId,
         argText,
         contextToken: params.contextToken,
       });
-    case "/reminders":
-    case "/rl":
+    case "-reminders":
+    case "-rl":
       return listReminders(params.senderId);
-    case "/remind-cancel":
-    case "/rc":
+    case "-remind-cancel":
+    case "-rc":
       return cancelReminder(params.senderId, argText);
-    case "/cm": {
+    case "-cm": {
       const thread = getActiveThread(params.senderState);
       const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
       return await runRawCodexCommand({
@@ -2541,8 +2589,8 @@ async function handleCommand(params: {
         rawArgs: argText,
       });
     }
-    case "/reset":
-    case "/rs":
+    case "-reset":
+    case "-rs":
       return resetActiveThread(params.senderState);
     default:
       return [
@@ -2568,7 +2616,7 @@ async function handleUserMessage(params: {
     return "Empty message ignored.";
   }
 
-  if (trimmed.startsWith("/")) {
+  if (isControllerCommandText(trimmed)) {
     const response = await handleCommand({
       account: params.account,
       senderId: params.senderId,
