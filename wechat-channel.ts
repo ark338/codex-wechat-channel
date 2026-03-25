@@ -49,7 +49,7 @@ const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
-const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
+const IDLE_PROGRESS_HEARTBEAT_MS = 10_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_INCOMING_IMAGES = 4;
 const CONTROLLER_COMMAND_PREFIX = "-";
@@ -2025,6 +2025,7 @@ async function runCodexPrompt(params: {
     let rejected = false;
     let stderr = "";
     let progressDispatch = Promise.resolve();
+    let stdoutDispatch = Promise.resolve();
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2051,6 +2052,7 @@ async function runCodexPrompt(params: {
       if (!params.onProgressMessage || !message.trim()) {
         return;
       }
+      scheduleIdleHeartbeat();
       progressDispatch = progressDispatch
         .then(() => params.onProgressMessage?.(message))
         .catch((err) => {
@@ -2066,73 +2068,83 @@ async function runCodexPrompt(params: {
       input: child.stdout,
       crlfDelay: Infinity,
     });
+    const stdoutClosed = new Promise<void>((resolveStdoutClose) => {
+      stdoutRl.once("close", () => resolveStdoutClose());
+    });
     stdoutRl.on("line", (line) => {
       if (!line.trim()) return;
-      try {
-        const event = JSON.parse(line) as {
-          type?: string;
-          thread_id?: string;
-          item?: {
-            type?: string;
-            text?: string;
-            command?: string;
-            aggregated_output?: string;
-            exit_code?: number | null;
-            status?: string;
-          };
-        };
-        scheduleIdleHeartbeat();
-        if (event.type === "thread.started" && typeof event.thread_id === "string") {
-          startedThreadId = event.thread_id;
-        }
-        if (
-          event.type === "item.started" &&
-          event.item?.type === "command_execution" &&
-          typeof event.item.command === "string"
-        ) {
-          queueProgressMessage(formatCommandStarted(event.item.command));
-        }
-        if (
-          event.type === "item.completed" &&
-          event.item?.type === "reasoning" &&
-          typeof event.item.text === "string"
-        ) {
-          const summary = event.item.text.trim();
-          if (summary && !seenReasoningSummaries.has(summary)) {
-            seenReasoningSummaries.add(summary);
-            queueProgressMessage(formatThinkingSummary(summary));
+      stdoutDispatch = stdoutDispatch
+        .then(() => {
+          try {
+            const event = JSON.parse(line) as {
+              type?: string;
+              thread_id?: string;
+              item?: {
+                type?: string;
+                text?: string;
+                command?: string;
+                aggregated_output?: string;
+                exit_code?: number | null;
+                status?: string;
+              };
+            };
+            if (event.type === "thread.started" && typeof event.thread_id === "string") {
+              startedThreadId = event.thread_id;
+            }
+            if (
+              event.type === "item.started" &&
+              event.item?.type === "command_execution" &&
+              typeof event.item.command === "string"
+            ) {
+              queueProgressMessage(formatCommandStarted(event.item.command));
+            }
+            if (
+              event.type === "item.completed" &&
+              event.item?.type === "reasoning" &&
+              typeof event.item.text === "string"
+            ) {
+              const summary = event.item.text.trim();
+              if (summary && !seenReasoningSummaries.has(summary)) {
+                seenReasoningSummaries.add(summary);
+                queueProgressMessage(formatThinkingSummary(summary));
+              }
+            }
+            if (event.type === "item.completed" && event.item?.type === "command_execution") {
+              queueProgressMessage(formatCommandCompleted(event.item));
+            }
+            if (
+              event.item &&
+              typeof event.item.text === "string" &&
+              (event.item.type === "agent_message" ||
+                event.item.type?.endsWith("_message") === true)
+            ) {
+              const nextText = event.item.text.trim();
+              if (pendingAgentProgressMessage && pendingAgentProgressMessage !== nextText) {
+                queueProgressMessage(formatProgressMessage(pendingAgentProgressMessage));
+              }
+              pendingAgentProgressMessage = nextText;
+              replyText = event.item.text;
+            }
+          } catch {
+            log(`[codex:${params.senderId}] ${line}`);
           }
-        }
-        if (event.type === "item.completed" && event.item?.type === "command_execution") {
-          queueProgressMessage(formatCommandCompleted(event.item));
-        }
-        if (
-          event.type === "item.completed" &&
-          event.item &&
-          typeof event.item.text === "string" &&
-          (event.item.type === "agent_message" ||
-            event.item.type?.endsWith("_message") === true)
-        ) {
-          const nextText = event.item.text.trim();
-          if (pendingAgentProgressMessage && pendingAgentProgressMessage !== nextText) {
-            queueProgressMessage(formatProgressMessage(pendingAgentProgressMessage));
-          }
-          pendingAgentProgressMessage = nextText;
-          replyText = event.item.text;
-          return;
-        }
-      } catch {
-        log(`[codex:${params.senderId}] ${line}`);
-      }
+        })
+        .catch((err) => {
+          logError(
+            `[wechat-channel.ts][2026-03-23] Failed to process stdout event for ${params.senderId}: ${String(err)}`,
+          );
+        });
     });
 
     const stderrRl = readline.createInterface({
       input: child.stderr,
       crlfDelay: Infinity,
     });
+    const stderrClosed = new Promise<void>((resolveStderrClose) => {
+      stderrRl.once("close", () => resolveStderrClose());
+    });
     stderrRl.on("line", (line) => {
       if (line.trim()) {
-        scheduleIdleHeartbeat();
         stderr += `${line}\n`;
         log(`[codex:${params.senderId}] ${line}`);
       }
@@ -2154,33 +2166,33 @@ async function runCodexPrompt(params: {
 
     child.on("close", (code) => {
       clearIdleHeartbeat();
-      stdoutRl.close();
-      stderrRl.close();
-      void progressDispatch.finally(() => {
-        if (rejected) {
-          return;
-        }
-        if (code !== 0) {
-          reject(
-            new Error(
-              buildCodexFailureMessage({
-                code,
-                stderr,
-                threadId: params.threadId ?? startedThreadId,
-              }),
-            ),
-          );
-          return;
-        }
-        if (!replyText.trim()) {
-          reject(new Error("codex completed without an agent reply"));
-          return;
-        }
-        resolve({
-          threadId: startedThreadId,
-          replyText,
-        });
-      });
+      void Promise.allSettled([stdoutClosed, stderrClosed, stdoutDispatch, progressDispatch]).then(
+        () => {
+          if (rejected) {
+            return;
+          }
+          if (code !== 0) {
+            reject(
+              new Error(
+                buildCodexFailureMessage({
+                  code,
+                  stderr,
+                  threadId: params.threadId ?? startedThreadId,
+                }),
+              ),
+            );
+            return;
+          }
+          if (!replyText.trim()) {
+            reject(new Error("codex completed without an agent reply"));
+            return;
+          }
+          resolve({
+            threadId: startedThreadId,
+            replyText,
+          });
+        },
+      );
     });
   });
 }

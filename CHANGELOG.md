@@ -44,6 +44,8 @@
 - Kept the first media scope intentionally narrow: incoming images only. File, video, and outbound-media support remain out of scope for now.
 - Fixed the image+resume argument order so existing Codex threads now receive image attachments with `codex exec resume --image ... <thread_id> <prompt>` instead of accidentally falling back to stdin prompt mode.
 - Refined `/ct` so it now shows `编号 | project | thread`, using each Codex thread's persisted `cwd` from `~/.codex/state_5.sqlite` to derive a more useful project name for phone-side switching.
+- Fixed a race in the Codex event-stream reader so the final `agent_message` is no longer dropped when the child process exits immediately after emitting it.
+- Changed the idle progress heartbeat from 30 seconds to 10 seconds and made it depend on user-visible progress events instead of any raw stdout/stderr noise.
 
 ### Verification
 - Local command-routing check confirming `-h` still returns controller help while `/help` is no longer intercepted by the WeChat bridge
@@ -70,6 +72,8 @@
 - Fake-Codex argument test confirming `runCodexPrompt` now appends `--image <path>` for incoming WeChat image attachments
 - Real Codex CLI parse check confirming the resume path no longer prints `Reading prompt from stdin...` when `--image` is used with a prompt
 - Local `/ct` verification against the operator's real `~/.codex/session_index.jsonl` and `~/.codex/state_5.sqlite`, confirming entries render as `project | thread`
+- Fake-Codex regression confirming the final reply is still returned when the process emits an `agent_message` and exits immediately
+- Fake-Codex regression confirming `🧠仍在处理中...` is emitted after 10 seconds of visible-progress silence and the final reply still arrives afterward
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
