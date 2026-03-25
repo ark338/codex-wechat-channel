@@ -1165,9 +1165,8 @@ function simplifyWechatTextForRetry(text) {
   simplified = simplified.replace(/\n{3,}/g, "\n\n");
   return truncateWechatText(simplified, 1200);
 }
-function formatProgressMessage(text) {
-  return `\uD83E\uDDE0\u6267\u884C\u8FDB\u5EA6:
-${truncateWechatText(text)}`;
+function formatProgressMessage(text, startedAtMs) {
+  return `🧠执行进度 (已运行 ${formatElapsedClock(startedAtMs)}):\n${truncateWechatText(text)}`;
 }
 function formatCommandStarted(command, startedAtMs) {
   return `🧠执行命令 (已运行 ${formatElapsedClock(startedAtMs)}):
@@ -1559,7 +1558,9 @@ async function runCodexPrompt(params) {
           if (event.item && typeof event.item.text === "string" && (event.item.type === "agent_message" || event.item.type?.endsWith("_message") === true)) {
             const nextText = event.item.text.trim();
             if (pendingAgentProgressMessage && pendingAgentProgressMessage !== nextText) {
-              queueProgressMessage(formatProgressMessage(pendingAgentProgressMessage));
+              queueProgressMessage(
+                formatProgressMessage(pendingAgentProgressMessage, params.requestStartedAtMs)
+              );
             }
             pendingAgentProgressMessage = nextText;
             replyText = event.item.text;
