@@ -28,6 +28,8 @@ var LONG_POLL_TIMEOUT_MS = 35000;
 var MAX_CONSECUTIVE_FAILURES = 3;
 var BACKOFF_DELAY_MS = 30000;
 var RETRY_DELAY_MS = 2000;
+var SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS = 1500;
+var SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS = 2500;
 var IDLE_PROGRESS_HEARTBEAT_MS = 1e4;
 var MAX_TIMER_DELAY_MS = 2147483647;
 var MAX_INCOMING_IMAGES = 4;
@@ -69,6 +71,26 @@ function tryParseApiJson(text) {
   } catch {
     return null;
   }
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+class SendMessageError extends Error {
+  ret;
+  errcode;
+  errmsg;
+  rawResponse;
+  constructor(params) {
+    super(params.message);
+    this.name = "SendMessageError";
+    this.ret = params.ret;
+    this.errcode = params.errcode;
+    this.errmsg = params.errmsg;
+    this.rawResponse = params.rawResponse;
+  }
+}
+function isRetMinusTwoSendError(error) {
+  return error instanceof SendMessageError && error.ret === -2;
 }
 var MSG_TYPE_USER = 1;
 var MSG_ITEM_TEXT = 1;
@@ -1130,8 +1152,18 @@ function truncateWechatText(text, maxLength = 1200) {
   const normalized = text.trim();
   if (!normalized)
     return normalized;
-  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}
-...(truncated)` : normalized;
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
+}
+function simplifyWechatTextForRetry(text) {
+  let simplified = text;
+  simplified = simplified.replace(/```([\s\S]*?)```/g, "$1");
+  simplified = simplified.replace(/`([^`]+)`/g, "$1");
+  simplified = simplified.replace(/\*\*([^*]+)\*\*/g, "$1");
+  simplified = simplified.replace(/__([^_]+)__/g, "$1");
+  simplified = simplified.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1: $2");
+  simplified = simplified.replace(/[ \t]+\n/g, "\n");
+  simplified = simplified.replace(/\n{3,}/g, "\n\n");
+  return truncateWechatText(simplified, 1200);
 }
 function formatProgressMessage(text) {
   return `\uD83E\uDDE0\u6267\u884C\u8FDB\u5EA6:
@@ -1950,6 +1982,7 @@ async function handleUserMessage(params) {
   const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
   senderState.updatedAt = nowIso();
   saveSessionStore(sessionStore);
+  let suppressProgressUpdates = false;
   const run = await runCodexPrompt({
     cwd: runnableCwd,
     prompt: trimmed || "Analyze the attached image and help the user based on what you see.",
@@ -1961,8 +1994,20 @@ async function handleUserMessage(params) {
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
     onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
+      if (suppressProgressUpdates) {
+        return;
+      }
       log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
-      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
+      try {
+        await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
+      } catch (error) {
+        if (isRetMinusTwoSendError(error)) {
+          suppressProgressUpdates = true;
+          logError(`[wechat-channel.ts][2026-03-23] Disabling further progress updates for ${params.senderId} after sendmessage ret=-2. Final reply will still be attempted.`);
+          return;
+        }
+        throw error;
+      }
     } : undefined
   });
   if (run.threadId && run.threadId !== thread.threadId) {
@@ -1973,7 +2018,7 @@ async function handleUserMessage(params) {
   saveSessionStore(sessionStore);
   return run.replyText.trim() || "Codex completed without a reply.";
 }
-async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH, clientId = makeWechatClientId()) {
+async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH, clientId = makeWechatClientId(), allowSimplifiedRetry = true, retMinusTwoRetryCount = 0) {
   logOutgoingAttempt(to, clientId, messageState, contextToken, text);
   const responseText = await apiFetch({
     baseUrl,
@@ -1999,7 +2044,30 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken, messageSt
   const errcode = typeof parsed?.errcode === "number" ? parsed.errcode : void 0;
   const errmsg = typeof parsed?.errmsg === "string" ? parsed.errmsg : void 0;
   if (ret !== void 0 && ret !== 0 || errcode !== void 0 && errcode !== 0) {
-    throw new Error(`sendmessage failed: ret=${ret ?? "(missing)"} errcode=${errcode ?? "(missing)"} errmsg=${errmsg ?? ""} raw=${truncateWechatText(responseText, 500)}`);
+    if (ret === -2) {
+      if (retMinusTwoRetryCount < 1) {
+        const retryClientId = makeWechatClientId();
+        logError(`[wechat-channel.ts][2026-03-23] sendmessage returned ret=-2 for ${to} [client_id=${clientId}]; backing off ${SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS}ms and retrying once [client_id=${retryClientId}].`);
+        await sleep(SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS);
+        return await sendTextMessage(baseUrl, token, to, text, contextToken, messageState, retryClientId, allowSimplifiedRetry, retMinusTwoRetryCount + 1);
+      }
+      if (allowSimplifiedRetry) {
+        const simplified = simplifyWechatTextForRetry(text);
+        if (simplified && simplified !== text) {
+          const retryClientId = makeWechatClientId();
+          logError(`[wechat-channel.ts][2026-03-23] sendmessage ret=-2 persisted for ${to}; retrying once with simplified text after ${SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS}ms [client_id=${retryClientId}].`);
+          await sleep(SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS);
+          return await sendTextMessage(baseUrl, token, to, simplified, contextToken, messageState, retryClientId, false, retMinusTwoRetryCount + 1);
+        }
+      }
+    }
+    throw new SendMessageError({
+      message: `sendmessage failed: ret=${ret ?? "(missing)"} errcode=${errcode ?? "(missing)"} errmsg=${errmsg ?? ""} raw=${truncateWechatText(responseText, 500)}`,
+      ret,
+      errcode,
+      errmsg,
+      rawResponse: responseText
+    });
   }
   logOutgoingText(to, clientId, `[state=${messageState}] ${text}`);
   return clientId;
