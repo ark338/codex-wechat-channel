@@ -212,9 +212,17 @@ interface ThreadRecord {
   updatedAt: string;
 }
 
+interface DeferredReplyRecord {
+  text: string;
+  failedContextToken?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface SenderState {
   activeThreadName: string;
   threads: Record<string, ThreadRecord>;
+  pendingFinalReply?: DeferredReplyRecord;
   updatedAt: string;
 }
 
@@ -847,9 +855,32 @@ function normalizeSenderState(raw: Partial<SenderState> | undefined): SenderStat
       ? raw.activeThreadName
       : "main";
 
+  const pendingFinalReply =
+    raw?.pendingFinalReply &&
+    typeof raw.pendingFinalReply.text === "string" &&
+    raw.pendingFinalReply.text.trim()
+      ? {
+          text: raw.pendingFinalReply.text,
+          failedContextToken:
+            typeof raw.pendingFinalReply.failedContextToken === "string" &&
+            raw.pendingFinalReply.failedContextToken.trim()
+              ? raw.pendingFinalReply.failedContextToken
+              : undefined,
+          createdAt:
+            typeof raw.pendingFinalReply.createdAt === "string"
+              ? raw.pendingFinalReply.createdAt
+              : nowIso(),
+          updatedAt:
+            typeof raw.pendingFinalReply.updatedAt === "string"
+              ? raw.pendingFinalReply.updatedAt
+              : nowIso(),
+        }
+      : undefined;
+
   return {
     activeThreadName,
     threads,
+    pendingFinalReply,
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : nowIso(),
   };
 }
@@ -2333,6 +2364,70 @@ function getCachedContextToken(senderId: string): string | undefined {
   return contextTokenCache.get(senderId);
 }
 
+function storePendingFinalReply(
+  senderId: string,
+  text: string,
+  failedContextToken?: string,
+): void {
+  const senderState = ensureSenderState(sessionStore, senderId);
+  senderState.pendingFinalReply = {
+    text,
+    failedContextToken: failedContextToken?.trim() || undefined,
+    createdAt: senderState.pendingFinalReply?.createdAt ?? nowIso(),
+    updatedAt: nowIso(),
+  };
+  senderState.updatedAt = nowIso();
+  saveSessionStore(sessionStore);
+}
+
+function clearPendingFinalReply(senderId: string): void {
+  const senderState = sessionStore.senders[senderId];
+  if (!senderState?.pendingFinalReply) {
+    return;
+  }
+  delete senderState.pendingFinalReply;
+  senderState.updatedAt = nowIso();
+  saveSessionStore(sessionStore);
+}
+
+function formatDeferredReply(text: string): string {
+  return `补发上一条未送达回复:
+${truncateWechatText(text, 1600)}`;
+}
+
+async function flushPendingFinalReply(
+  account: AccountData,
+  senderId: string,
+  contextToken: string,
+): Promise<void> {
+  const senderState = sessionStore.senders[senderId];
+  const pending = senderState?.pendingFinalReply;
+  if (!pending?.text?.trim() || !contextToken.trim()) {
+    return;
+  }
+  if (pending.failedContextToken && pending.failedContextToken === contextToken) {
+    return;
+  }
+
+  const message = formatDeferredReply(pending.text);
+  log(
+    `[wechat-channel.ts][2026-03-23] Attempting deferred final reply delivery for ${senderId}`,
+  );
+  try {
+    await sendTextMessage(account.baseUrl, account.token, senderId, message, contextToken);
+    clearPendingFinalReply(senderId);
+    log(`[wechat-channel.ts][2026-03-23] Delivered deferred final reply to ${senderId}`);
+  } catch (error) {
+    if (isRetMinusTwoSendError(error)) {
+      logError(
+        `[wechat-channel.ts][2026-03-23] Deferred final reply for ${senderId} still hit sendmessage ret=-2; keeping it queued.`,
+      );
+      return;
+    }
+    throw error;
+  }
+}
+
 function ensureRunnableThreadCwd(thread: ThreadRecord, senderId: string): string {
   const configuredCwd = thread.cwd?.trim() ? thread.cwd : process.cwd();
   if (fs.existsSync(configuredCwd)) {
@@ -2896,6 +2991,7 @@ async function processIncomingMessage(params: {
     params.message.context_token ?? getCachedContextToken(senderId) ?? "";
   if (params.message.context_token) {
     cacheContextToken(senderId, params.message.context_token);
+    await flushPendingFinalReply(params.account, senderId, params.message.context_token);
   }
 
   log(
@@ -2919,13 +3015,25 @@ async function processIncomingMessage(params: {
       return;
     }
 
-    await sendTextMessage(
-      params.account.baseUrl,
-      params.account.token,
-      senderId,
-      response,
-      contextToken,
-    );
+    try {
+      await sendTextMessage(
+        params.account.baseUrl,
+        params.account.token,
+        senderId,
+        response,
+        contextToken,
+      );
+      clearPendingFinalReply(senderId);
+    } catch (error) {
+      if (isRetMinusTwoSendError(error)) {
+        storePendingFinalReply(senderId, response, contextToken);
+        logError(
+          `[wechat-channel.ts][2026-03-23] Final reply for ${senderId} hit sendmessage ret=-2; queued it for delivery after the next fresh inbound context token.`,
+        );
+        return;
+      }
+      throw error;
+    }
   } finally {
     cleanupTemporaryFiles(incoming.imagePaths);
   }

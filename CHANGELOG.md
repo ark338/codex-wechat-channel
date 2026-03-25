@@ -81,7 +81,7 @@
 - Restored per-message unique `client_id` values while keeping `message_state=1/2` and the new diagnostics, because reusing a single `client_id` caused later progress/final messages to disappear in the real WeChat client
 - `command_execution` completion payloads are no longer forwarded to WeChat, removing the large `🧠命令完成` blocks while keeping command-start, summary, heartbeat, and final reply messages
 - `sendmessage` diagnostics now log outbound request metadata, full attempted text, and the raw API response body; HTTP-200 responses with non-zero `ret`/`errcode` are now treated as send failures instead of silent success
-- `sendmessage ret=-2` is now treated as a transient delivery failure: the bridge backs off and retries once with the same text, falls back to a simplified text retry when needed, and suppresses the rest of the current turn's progress stream if progress delivery still fails so the final reply can continue
+- `sendmessage ret=-2` is now treated as a transient delivery failure: the bridge backs off and retries once with the same text, falls back to a simplified text retry when needed, suppresses the rest of the current turn's progress stream if progress delivery still fails, and queues an undelivered final reply so it can be auto-delivered after the next fresh inbound `context_token` arrives
 - Thinking summaries, command-start progress messages, and intermediate `🧠执行进度` updates now include the current elapsed runtime in `m:ss` format, matching the heartbeat-style timing context
 
 ### Follow-ups
