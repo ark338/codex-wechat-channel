@@ -1120,19 +1120,6 @@ function formatCommandStarted(command) {
   return `\uD83E\uDDE0\u6267\u884C\u547D\u4EE4:
 ${truncateWechatText(command, 600)}`;
 }
-function formatCommandCompleted(item) {
-  const lines = [
-    `\uD83E\uDDE0\u547D\u4EE4\u5B8C\u6210: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
-    truncateWechatText(item.command || "(unknown command)", 600)
-  ];
-  const output = truncateWechatText(item.aggregated_output || "");
-  if (output) {
-    lines.push("\u8F93\u51FA:");
-    lines.push(output);
-  }
-  return lines.join(`
-`);
-}
 function formatElapsedClock(startedAtMs) {
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1e3));
   const minutes = Math.floor(elapsedSeconds / 60);
@@ -1515,9 +1502,6 @@ async function runCodexPrompt(params) {
               seenReasoningSummaries.add(summary);
               queueProgressMessage(formatThinkingSummary(summary));
             }
-          }
-          if (event.type === "item.completed" && event.item?.type === "command_execution") {
-            queueProgressMessage(formatCommandCompleted(event.item));
           }
           if (event.item && typeof event.item.text === "string" && (event.item.type === "agent_message" || event.item.type?.endsWith("_message") === true)) {
             const nextText = event.item.text.trim();

@@ -1600,26 +1600,6 @@ function formatCommandStarted(command: string): string {
   return `🧠执行命令:\n${truncateWechatText(command, 600)}`;
 }
 
-function formatCommandCompleted(item: {
-  command?: string;
-  aggregated_output?: string;
-  exit_code?: number | null;
-  status?: string;
-}): string {
-  const lines = [
-    `🧠命令完成: exit=${item.exit_code ?? "unknown"} status=${item.status ?? "completed"}`,
-    truncateWechatText(item.command || "(unknown command)", 600),
-  ];
-
-  const output = truncateWechatText(item.aggregated_output || "");
-  if (output) {
-    lines.push("输出:");
-    lines.push(output);
-  }
-
-  return lines.join("\n");
-}
-
 function formatElapsedClock(startedAtMs: number): string {
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
   const minutes = Math.floor(elapsedSeconds / 60);
@@ -2132,9 +2112,6 @@ async function runCodexPrompt(params: {
                 seenReasoningSummaries.add(summary);
                 queueProgressMessage(formatThinkingSummary(summary));
               }
-            }
-            if (event.type === "item.completed" && event.item?.type === "command_execution") {
-              queueProgressMessage(formatCommandCompleted(event.item));
             }
             if (
               event.item &&
