@@ -49,9 +49,7 @@ const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
-const SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS = 1_500;
-const SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS = 2_500;
-const IDLE_PROGRESS_HEARTBEAT_MS = 10_000;
+const IDLE_PROGRESS_HEARTBEAT_MS = 30_000;
 const MAX_PROGRESS_MESSAGES_PER_TURN = 8;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_INCOMING_IMAGES = 4;
@@ -77,6 +75,8 @@ const CONTROLLER_COMMANDS = new Set([
   "-sb",
   "-thinking",
   "-tg",
+  "-keepalive",
+  "-ka",
   "-cfg",
   "-remind",
   "-rm",
@@ -88,6 +88,8 @@ const CONTROLLER_COMMANDS = new Set([
   "-reset",
   "-rs",
 ]);
+
+const SILENT_COMMAND_RESPONSE = "__WECHAT_CODEX_SILENT__";
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 
@@ -149,10 +151,6 @@ function tryParseApiJson(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 class SendMessageError extends Error {
@@ -1132,6 +1130,7 @@ function helpText(): string {
     "-e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "-sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
     "-tg <on|off> (thinking) - turn reasoning summaries and progress updates to WeChat on or off for the active thread",
+    "-ka (keepalive) - silently refresh the WeChat channel context when the chat seems stale",
     "-cfg (config) - show the active thread execution config",
     "-rs (reset) - clear the Codex thread id for the active thread",
     "-rm <delay> <text> (remind) - schedule a WeChat reminder, e.g. -rm 5m 喝水",
@@ -1158,8 +1157,8 @@ function helpText(): string {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, reasoning summaries and execution progress are forwarded to WeChat before the final answer.",
-    "Process messages are sent only when Codex emits reasoning, command_execution, or intermediate agent_message events for that turn.",
+    "If -tg is on, reasoning summaries, heartbeats, and intermediate progress are forwarded to WeChat before the final answer.",
+    "If no visible progress arrives for 30 seconds, the controller sends a heartbeat and suggests -ka if the channel looks stale.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 喝水' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex.",
   ].join("\n");
@@ -1693,18 +1692,6 @@ function truncateWechatText(text: string, maxLength = 1200): string {
     : normalized;
 }
 
-function simplifyWechatTextForRetry(text: string): string {
-  let simplified = text;
-  simplified = simplified.replace(/```([\s\S]*?)```/g, "$1");
-  simplified = simplified.replace(/`([^`]+)`/g, "$1");
-  simplified = simplified.replace(/\*\*([^*]+)\*\*/g, "$1");
-  simplified = simplified.replace(/__([^_]+)__/g, "$1");
-  simplified = simplified.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1: $2");
-  simplified = simplified.replace(/[ \t]+\n/g, "\n");
-  simplified = simplified.replace(/\n{3,}/g, "\n\n");
-  return truncateWechatText(simplified, 1200);
-}
-
 function formatProgressMessage(text: string, startedAtMs: number): string {
   return `🧠执行进度 (已运行 ${formatElapsedClock(startedAtMs)}):\n${truncateWechatText(text)}`;
 }
@@ -1721,7 +1708,7 @@ function formatElapsedClock(startedAtMs: number): string {
 }
 
 function formatIdleHeartbeat(startedAtMs: number): string {
-  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}`;
+  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}\n如通道看起来断开，可发送 -ka 激活通道。`;
 }
 
 function formatProgressCollapsed(startedAtMs: number): string {
@@ -2229,13 +2216,6 @@ async function runCodexPrompt(params: {
             };
             if (event.type === "thread.started" && typeof event.thread_id === "string") {
               startedThreadId = event.thread_id;
-            }
-            if (
-              event.type === "item.started" &&
-              event.item?.type === "command_execution" &&
-              typeof event.item.command === "string"
-            ) {
-              queueProgressMessage(formatCommandStarted(event.item.command, params.requestStartedAtMs));
             }
             if (
               event.type === "item.completed" &&
@@ -2775,6 +2755,9 @@ async function handleCommand(params: {
     case "-thinking":
     case "-tg":
       return setThreadThinkingMode(params.senderState, argText);
+    case "-keepalive":
+    case "-ka":
+      return SILENT_COMMAND_RESPONSE;
     case "-cfg": {
       const thread = getActiveThread(params.senderState);
       ensureRunnableThreadCwd(thread, params.senderId);
@@ -2848,7 +2831,6 @@ async function handleUserMessage(params: {
   const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
   senderState.updatedAt = nowIso();
   saveSessionStore(sessionStore);
-  let suppressProgressUpdates = false;
   const run = await runCodexPrompt({
     cwd: runnableCwd,
     prompt:
@@ -2863,31 +2845,17 @@ async function handleUserMessage(params: {
     onProgressMessage:
       thread.thinkingEnabled && params.contextToken
         ? async (message: string) => {
-            if (suppressProgressUpdates) {
-              return;
-            }
             log(
               `[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`,
             );
-            try {
-              await sendTextMessage(
-                params.account.baseUrl,
-                params.account.token,
-                params.senderId,
-                message,
-                params.contextToken!,
-                MSG_STATE_RUNNING,
-              );
-            } catch (error) {
-              if (isRetMinusTwoSendError(error)) {
-                suppressProgressUpdates = true;
-                logError(
-                  `[wechat-channel.ts][2026-03-23] Disabling further progress updates for ${params.senderId} after sendmessage ret=-2. Final reply will still be attempted.`,
-                );
-                return;
-              }
-              throw error;
-            }
+            await sendTextMessage(
+              params.account.baseUrl,
+              params.account.token,
+              params.senderId,
+              message,
+              params.contextToken!,
+              MSG_STATE_RUNNING,
+            );
           }
         : undefined,
   });
@@ -2910,8 +2878,6 @@ async function sendTextMessage(
   contextToken: string,
   messageState: number = MSG_STATE_FINISH,
   clientId: string = makeWechatClientId(),
-  allowSimplifiedRetry = true,
-  retMinusTwoRetryCount = 0,
 ): Promise<string> {
   logOutgoingAttempt(to, clientId, messageState, contextToken, text);
   const responseText = await apiFetch({
@@ -2943,47 +2909,6 @@ async function sendTextMessage(
   const errcode = typeof parsed?.errcode === "number" ? parsed.errcode : undefined;
   const errmsg = typeof parsed?.errmsg === "string" ? parsed.errmsg : undefined;
   if ((ret !== undefined && ret !== 0) || (errcode !== undefined && errcode !== 0)) {
-    if (ret === -2) {
-      if (retMinusTwoRetryCount < 1) {
-        const retryClientId = makeWechatClientId();
-        logError(
-          `[wechat-channel.ts][2026-03-23] sendmessage returned ret=-2 for ${to} [client_id=${clientId}]; backing off ${SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS}ms and retrying once [client_id=${retryClientId}].`,
-        );
-        await sleep(SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS);
-        return await sendTextMessage(
-          baseUrl,
-          token,
-          to,
-          text,
-          contextToken,
-          messageState,
-          retryClientId,
-          allowSimplifiedRetry,
-          retMinusTwoRetryCount + 1,
-        );
-      }
-      if (allowSimplifiedRetry) {
-        const simplified = simplifyWechatTextForRetry(text);
-        if (simplified && simplified !== text) {
-          const retryClientId = makeWechatClientId();
-          logError(
-            `[wechat-channel.ts][2026-03-23] sendmessage ret=-2 persisted for ${to}; retrying once with simplified text after ${SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS}ms [client_id=${retryClientId}].`,
-          );
-          await sleep(SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS);
-          return await sendTextMessage(
-            baseUrl,
-            token,
-            to,
-            simplified,
-            contextToken,
-            messageState,
-            retryClientId,
-            false,
-            retMinusTwoRetryCount + 1,
-          );
-        }
-      }
-    }
     throw new SendMessageError({
       message: `sendmessage failed: ret=${ret ?? "(missing)"} errcode=${errcode ?? "(missing)"} errmsg=${errmsg ?? ""} raw=${truncateWechatText(
         responseText,
@@ -3014,7 +2939,6 @@ async function processIncomingMessage(params: {
     params.message.context_token ?? getCachedContextToken(senderId) ?? "";
   if (params.message.context_token) {
     cacheContextToken(senderId, params.message.context_token);
-    await flushPendingFinalReply(params.account, senderId, params.message.context_token);
   }
 
   log(
@@ -3033,6 +2957,10 @@ async function processIncomingMessage(params: {
       imagePaths: incoming.imagePaths,
     });
 
+    if (response === SILENT_COMMAND_RESPONSE) {
+      return;
+    }
+
     if (!contextToken) {
       logError(`No context token for ${senderId}; skipping reply.`);
       return;
@@ -3046,12 +2974,10 @@ async function processIncomingMessage(params: {
         response,
         contextToken,
       );
-      clearPendingFinalReply(senderId);
     } catch (error) {
       if (isRetMinusTwoSendError(error)) {
-        storePendingFinalReply(senderId, response, contextToken);
         logError(
-          `[wechat-channel.ts][2026-03-23] Final reply for ${senderId} hit sendmessage ret=-2; queued it for delivery after the next fresh inbound context token.`,
+          `[wechat-channel.ts][2026-03-23] Final reply for ${senderId} hit sendmessage ret=-2. Ask the user to send -ka to refresh the channel before the next turn.`,
         );
         return;
       }

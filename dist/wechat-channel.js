@@ -28,14 +28,13 @@ var LONG_POLL_TIMEOUT_MS = 35000;
 var MAX_CONSECUTIVE_FAILURES = 3;
 var BACKOFF_DELAY_MS = 30000;
 var RETRY_DELAY_MS = 2000;
-var SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS = 1500;
-var SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS = 2500;
-var IDLE_PROGRESS_HEARTBEAT_MS = 1e4;
+var IDLE_PROGRESS_HEARTBEAT_MS = 3e4;
 var MAX_PROGRESS_MESSAGES_PER_TURN = 8;
 var MAX_TIMER_DELAY_MS = 2147483647;
 var MAX_INCOMING_IMAGES = 4;
 var CONTROLLER_COMMAND_PREFIX = "-";
-var CONTROLLER_COMMANDS = new Set(["-help", "-h", "-new", "-n", "-switch", "-sw", "-threads", "-th", "-ct", "-where", "-w", "-info", "-i", "-cwd", "-cd", "-m", "-e", "-sb", "-thinking", "-tg", "-cfg", "-remind", "-rm", "-reminders", "-rl", "-remind-cancel", "-rc", "-cm", "-reset", "-rs"]);
+var CONTROLLER_COMMANDS = new Set(["-help", "-h", "-new", "-n", "-switch", "-sw", "-threads", "-th", "-ct", "-where", "-w", "-info", "-i", "-cwd", "-cd", "-m", "-e", "-sb", "-thinking", "-tg", "-keepalive", "-ka", "-cfg", "-remind", "-rm", "-reminders", "-rl", "-remind-cancel", "-rc", "-cm", "-reset", "-rs"]);
+var SILENT_COMMAND_RESPONSE = "__WECHAT_CODEX_SILENT__";
 function log(msg) {
   process.stderr.write(`[${APP_NAME}] ${msg}
 `);
@@ -72,9 +71,6 @@ function tryParseApiJson(text) {
   } catch {
     return null;
   }
-}
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 class SendMessageError extends Error {
   ret;
@@ -1162,17 +1158,6 @@ function truncateWechatText(text, maxLength = 1200) {
     return normalized;
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
 }
-function simplifyWechatTextForRetry(text) {
-  let simplified = text;
-  simplified = simplified.replace(/```([\s\S]*?)```/g, "$1");
-  simplified = simplified.replace(/`([^`]+)`/g, "$1");
-  simplified = simplified.replace(/\*\*([^*]+)\*\*/g, "$1");
-  simplified = simplified.replace(/__([^_]+)__/g, "$1");
-  simplified = simplified.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1: $2");
-  simplified = simplified.replace(/[ \t]+\n/g, "\n");
-  simplified = simplified.replace(/\n{3,}/g, "\n\n");
-  return truncateWechatText(simplified, 1200);
-}
 function formatProgressMessage(text, startedAtMs) {
   return `🧠执行进度 (已运行 ${formatElapsedClock(startedAtMs)}):\n${truncateWechatText(text)}`;
 }
@@ -1187,7 +1172,7 @@ function formatElapsedClock(startedAtMs) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 function formatIdleHeartbeat(startedAtMs) {
-  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}`;
+  return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}\n如通道看起来断开，可发送 -ka 激活通道。`;
 }
 function formatProgressCollapsed(startedAtMs) {
   return `🧠后续进度已折叠 (已运行 ${formatElapsedClock(startedAtMs)}):\n为避免微信推送失败，后续中间消息已省略，等待最终结果。`;
@@ -1569,9 +1554,6 @@ async function runCodexPrompt(params) {
           const event = JSON.parse(line);
           if (event.type === "thread.started" && typeof event.thread_id === "string") {
             startedThreadId = event.thread_id;
-          }
-          if (event.type === "item.started" && event.item?.type === "command_execution" && typeof event.item.command === "string") {
-            queueProgressMessage(formatCommandStarted(event.item.command, params.requestStartedAtMs));
           }
           if (event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
             const summary = event.item.text.trim();
@@ -1992,6 +1974,9 @@ async function handleCommand(params) {
     case "-thinking":
     case "-tg":
       return setThreadThinkingMode(params.senderState, argText);
+    case "-keepalive":
+    case "-ka":
+      return SILENT_COMMAND_RESPONSE;
     case "-cfg": {
       const thread = getActiveThread(params.senderState);
       ensureRunnableThreadCwd(thread, params.senderId);
@@ -2055,7 +2040,6 @@ async function handleUserMessage(params) {
   const runnableCwd = ensureRunnableThreadCwd(thread, params.senderId);
   senderState.updatedAt = nowIso();
   saveSessionStore(sessionStore);
-  let suppressProgressUpdates = false;
   const run = await runCodexPrompt({
     cwd: runnableCwd,
     prompt: trimmed || "Analyze the attached image and help the user based on what you see.",
@@ -2091,7 +2075,7 @@ async function handleUserMessage(params) {
   saveSessionStore(sessionStore);
   return run.replyText.trim() || "Codex completed without a reply.";
 }
-async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH, clientId = makeWechatClientId(), allowSimplifiedRetry = true, retMinusTwoRetryCount = 0) {
+async function sendTextMessage(baseUrl, token, to, text, contextToken, messageState = MSG_STATE_FINISH, clientId = makeWechatClientId()) {
   logOutgoingAttempt(to, clientId, messageState, contextToken, text);
   const responseText = await apiFetch({
     baseUrl,
@@ -2117,23 +2101,6 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken, messageSt
   const errcode = typeof parsed?.errcode === "number" ? parsed.errcode : void 0;
   const errmsg = typeof parsed?.errmsg === "string" ? parsed.errmsg : void 0;
   if (ret !== void 0 && ret !== 0 || errcode !== void 0 && errcode !== 0) {
-    if (ret === -2) {
-      if (retMinusTwoRetryCount < 1) {
-        const retryClientId = makeWechatClientId();
-        logError(`[wechat-channel.ts][2026-03-23] sendmessage returned ret=-2 for ${to} [client_id=${clientId}]; backing off ${SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS}ms and retrying once [client_id=${retryClientId}].`);
-        await sleep(SENDMESSAGE_RET_MINUS_TWO_RETRY_DELAY_MS);
-        return await sendTextMessage(baseUrl, token, to, text, contextToken, messageState, retryClientId, allowSimplifiedRetry, retMinusTwoRetryCount + 1);
-      }
-      if (allowSimplifiedRetry) {
-        const simplified = simplifyWechatTextForRetry(text);
-        if (simplified && simplified !== text) {
-          const retryClientId = makeWechatClientId();
-          logError(`[wechat-channel.ts][2026-03-23] sendmessage ret=-2 persisted for ${to}; retrying once with simplified text after ${SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS}ms [client_id=${retryClientId}].`);
-          await sleep(SENDMESSAGE_RET_MINUS_TWO_SIMPLIFIED_RETRY_DELAY_MS);
-          return await sendTextMessage(baseUrl, token, to, simplified, contextToken, messageState, retryClientId, false, retMinusTwoRetryCount + 1);
-        }
-      }
-    }
     throw new SendMessageError({
       message: `sendmessage failed: ret=${ret ?? "(missing)"} errcode=${errcode ?? "(missing)"} errmsg=${errmsg ?? ""} raw=${truncateWechatText(responseText, 500)}`,
       ret,
@@ -2155,7 +2122,6 @@ async function processIncomingMessage(params) {
   const contextToken = params.message.context_token ?? getCachedContextToken(senderId) ?? "";
   if (params.message.context_token) {
     cacheContextToken(senderId, params.message.context_token);
-    await flushPendingFinalReply(params.account, senderId, params.message.context_token);
   }
   log(`Received from ${senderId}: ${incoming.text.slice(0, 80)}${incoming.imagePaths.length ? ` [images=${incoming.imagePaths.length}]` : ""}`);
   try {
@@ -2167,17 +2133,18 @@ async function processIncomingMessage(params) {
       requestStartedAtMs,
       imagePaths: incoming.imagePaths
     });
+    if (response === SILENT_COMMAND_RESPONSE) {
+      return;
+    }
     if (!contextToken) {
       logError(`No context token for ${senderId}; skipping reply.`);
       return;
     }
     try {
       await sendTextMessage(params.account.baseUrl, params.account.token, senderId, response, contextToken);
-      clearPendingFinalReply(senderId);
     } catch (error) {
       if (isRetMinusTwoSendError(error)) {
-        storePendingFinalReply(senderId, response, contextToken);
-        logError(`[wechat-channel.ts][2026-03-23] Final reply for ${senderId} hit sendmessage ret=-2; queued it for delivery after the next fresh inbound context token.`);
+        logError(`[wechat-channel.ts][2026-03-23] Final reply for ${senderId} hit sendmessage ret=-2. Ask the user to send -ka to refresh the channel before the next turn.`);
         return;
       }
       throw error;
