@@ -1615,8 +1615,10 @@ function formatCommandCompleted(item: {
   return lines.join("\n");
 }
 
-function formatIdleHeartbeat(): string {
-  return "🧠仍在处理中...";
+function formatIdleHeartbeat(startedAtMs: number): string {
+  const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAtMs) / 1000));
+  const elapsed = formatDurationFromSeconds(elapsedSeconds) ?? `${elapsedSeconds}s`;
+  return `🧠仍在处理中... 已运行 ${elapsed}`;
 }
 
 async function runRawCodexCommand(params: {
@@ -2040,6 +2042,7 @@ async function runCodexPrompt(params: {
     const seenReasoningSummaries = new Set<string>();
     let pendingAgentProgressMessage: string | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+    const startedAtMs = Date.now();
 
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
@@ -2054,7 +2057,7 @@ async function runCodexPrompt(params: {
       }
       clearIdleHeartbeat();
       idleHeartbeatTimer = setTimeout(() => {
-        queueProgressMessage(formatIdleHeartbeat());
+        queueProgressMessage(formatIdleHeartbeat(startedAtMs));
         scheduleIdleHeartbeat();
       }, IDLE_PROGRESS_HEARTBEAT_MS);
     };
