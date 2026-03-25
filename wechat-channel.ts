@@ -96,6 +96,35 @@ function logError(msg: string) {
   process.stderr.write(`[${APP_NAME}] ERROR: ${msg}\n`);
 }
 
+function summarizeContextToken(contextToken: string): string {
+  if (!contextToken) {
+    return "(empty)";
+  }
+  if (contextToken.length <= 12) {
+    return contextToken;
+  }
+  return `${contextToken.slice(0, 6)}...${contextToken.slice(-4)}`;
+}
+
+function logOutgoingAttempt(
+  to: string,
+  clientId: string,
+  messageState: number,
+  contextToken: string,
+  text: string,
+) {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const body = normalized
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n");
+  process.stderr.write(
+    `[${APP_NAME}] Sending to ${to} [client_id=${clientId}] [state=${messageState}] [context_token=${summarizeContextToken(
+      contextToken,
+    )}] <<<\n${body}\n[${APP_NAME}] >>>\n`,
+  );
+}
+
 function logOutgoingText(to: string, clientId: string, text: string) {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const body = normalized
@@ -109,6 +138,14 @@ function logOutgoingText(to: string, clientId: string, text: string) {
 
 function makeWechatClientId(): string {
   return `wechat-codex:${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function tryParseApiJson(text: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -2697,7 +2734,8 @@ async function sendTextMessage(
   messageState: number = MSG_STATE_FINISH,
   clientId: string = makeWechatClientId(),
 ): Promise<string> {
-  await apiFetch({
+  logOutgoingAttempt(to, clientId, messageState, contextToken, text);
+  const responseText = await apiFetch({
     baseUrl,
     endpoint: "ilink/bot/sendmessage",
     body: JSON.stringify({
@@ -2715,6 +2753,24 @@ async function sendTextMessage(
     token,
     timeoutMs: 15_000,
   });
+  log(
+    `[wechat-channel.ts][2026-03-23] sendmessage response for ${to} [client_id=${clientId}] ${truncateWechatText(
+      responseText,
+      2000,
+    )}`,
+  );
+  const parsed = tryParseApiJson(responseText);
+  const ret = typeof parsed?.ret === "number" ? parsed.ret : undefined;
+  const errcode = typeof parsed?.errcode === "number" ? parsed.errcode : undefined;
+  const errmsg = typeof parsed?.errmsg === "string" ? parsed.errmsg : undefined;
+  if ((ret !== undefined && ret !== 0) || (errcode !== undefined && errcode !== 0)) {
+    throw new Error(
+      `sendmessage failed: ret=${ret ?? "(missing)"} errcode=${errcode ?? "(missing)"} errmsg=${errmsg ?? ""} raw=${truncateWechatText(
+        responseText,
+        500,
+      )}`,
+    );
+  }
   logOutgoingText(to, clientId, `[state=${messageState}] ${text}`);
   return clientId;
 }

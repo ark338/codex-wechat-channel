@@ -80,6 +80,7 @@
 - Idle heartbeat timing now starts when the inbound WeChat message is received, and the heartbeat displays real elapsed runtime as `m:ss` instead of rounded `10s`-style seconds
 - Progress and final messages for the same turn now reuse one `client_id`, with intermediate updates sent as `message_state=1` and the closing answer sent as `message_state=2`, matching the expected streaming shape more closely
 - `command_execution` completion payloads are no longer forwarded to WeChat, removing the large `🧠命令完成` blocks while keeping command-start, summary, heartbeat, and final reply messages
+- `sendmessage` diagnostics now log outbound request metadata, full attempted text, and the raw API response body; HTTP-200 responses with non-zero `ret`/`errcode` are now treated as send failures instead of silent success
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
