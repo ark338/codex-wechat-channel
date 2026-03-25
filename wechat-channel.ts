@@ -2657,7 +2657,6 @@ async function handleUserMessage(params: {
   contextToken?: string;
   text: string;
   requestStartedAtMs: number;
-  replyClientId?: string;
   imagePaths?: string[];
 }): Promise<string> {
   const senderState = ensureSenderState(sessionStore, params.senderId);
@@ -2709,7 +2708,6 @@ async function handleUserMessage(params: {
               message,
               params.contextToken!,
               MSG_STATE_RUNNING,
-              params.replyClientId,
             );
           }
         : undefined,
@@ -2780,7 +2778,6 @@ async function processIncomingMessage(params: {
   message: WeixinMessage;
 }): Promise<void> {
   const requestStartedAtMs = Date.now();
-  const replyClientId = makeWechatClientId();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2806,7 +2803,6 @@ async function processIncomingMessage(params: {
       contextToken,
       text: incoming.text,
       requestStartedAtMs,
-      replyClientId,
       imagePaths: incoming.imagePaths,
     });
 
@@ -2821,8 +2817,6 @@ async function processIncomingMessage(params: {
       senderId,
       response,
       contextToken,
-      MSG_STATE_FINISH,
-      replyClientId,
     );
   } finally {
     cleanupTemporaryFiles(incoming.imagePaths);

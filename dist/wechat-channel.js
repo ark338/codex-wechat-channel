@@ -1962,7 +1962,7 @@ async function handleUserMessage(params) {
     sandboxMode: thread.sandboxMode,
     onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
       log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
-      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING, params.replyClientId);
+      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
     } : undefined
   });
   if (run.threadId && run.threadId !== thread.threadId) {
@@ -2006,7 +2006,6 @@ async function sendTextMessage(baseUrl, token, to, text, contextToken, messageSt
 }
 async function processIncomingMessage(params) {
   const requestStartedAtMs = Date.now();
-  const replyClientId = makeWechatClientId();
   const senderId = params.message.from_user_id ?? "unknown";
   const incoming = await extractIncomingContent(params.message);
   if (!incoming.text && incoming.imagePaths.length === 0) {
@@ -2024,14 +2023,13 @@ async function processIncomingMessage(params) {
       contextToken,
       text: incoming.text,
       requestStartedAtMs,
-      replyClientId,
       imagePaths: incoming.imagePaths
     });
     if (!contextToken) {
       logError(`No context token for ${senderId}; skipping reply.`);
       return;
     }
-    await sendTextMessage(params.account.baseUrl, params.account.token, senderId, response, contextToken, MSG_STATE_FINISH, replyClientId);
+    await sendTextMessage(params.account.baseUrl, params.account.token, senderId, response, contextToken);
   } finally {
     cleanupTemporaryFiles(incoming.imagePaths);
   }
