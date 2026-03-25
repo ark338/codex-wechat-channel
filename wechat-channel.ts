@@ -1613,12 +1613,12 @@ function normalizeBooleanSwitch(input: string): boolean | undefined {
   }
 }
 
-function formatThinkingSummary(text: string): string {
+function formatThinkingSummary(text: string, startedAtMs: number): string {
   const normalized = text.trim();
   const maxLength = 1200;
   const body =
     normalized.length > maxLength ? `${normalized.slice(0, maxLength)}\n...(truncated)` : normalized;
-  return `🧠思考摘要:\n${body}`;
+  return `🧠思考摘要 (已运行 ${formatElapsedClock(startedAtMs)}):\n${body}`;
 }
 
 function truncateWechatText(text: string, maxLength = 1200): string {
@@ -1633,8 +1633,8 @@ function formatProgressMessage(text: string): string {
   return `🧠执行进度:\n${truncateWechatText(text)}`;
 }
 
-function formatCommandStarted(command: string): string {
-  return `🧠执行命令:\n${truncateWechatText(command, 600)}`;
+function formatCommandStarted(command: string, startedAtMs: number): string {
+  return `🧠执行命令 (已运行 ${formatElapsedClock(startedAtMs)}):\n${truncateWechatText(command, 600)}`;
 }
 
 function formatElapsedClock(startedAtMs: number): string {
@@ -2137,7 +2137,7 @@ async function runCodexPrompt(params: {
               event.item?.type === "command_execution" &&
               typeof event.item.command === "string"
             ) {
-              queueProgressMessage(formatCommandStarted(event.item.command));
+              queueProgressMessage(formatCommandStarted(event.item.command, params.requestStartedAtMs));
             }
             if (
               event.type === "item.completed" &&
@@ -2147,7 +2147,7 @@ async function runCodexPrompt(params: {
               const summary = event.item.text.trim();
               if (summary && !seenReasoningSummaries.has(summary)) {
                 seenReasoningSummaries.add(summary);
-                queueProgressMessage(formatThinkingSummary(summary));
+                queueProgressMessage(formatThinkingSummary(summary, params.requestStartedAtMs));
               }
             }
             if (

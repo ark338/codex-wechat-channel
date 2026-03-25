@@ -1118,12 +1118,12 @@ function normalizeBooleanSwitch(input) {
       return;
   }
 }
-function formatThinkingSummary(text) {
+function formatThinkingSummary(text, startedAtMs) {
   const normalized = text.trim();
   const maxLength = 1200;
   const body = normalized.length > maxLength ? `${normalized.slice(0, maxLength)}
 ...(truncated)` : normalized;
-  return `\uD83E\uDDE0\u601D\u8003\u6458\u8981:
+  return `🧠思考摘要 (已运行 ${formatElapsedClock(startedAtMs)}):
 ${body}`;
 }
 function truncateWechatText(text, maxLength = 1200) {
@@ -1137,8 +1137,8 @@ function formatProgressMessage(text) {
   return `\uD83E\uDDE0\u6267\u884C\u8FDB\u5EA6:
 ${truncateWechatText(text)}`;
 }
-function formatCommandStarted(command) {
-  return `\uD83E\uDDE0\u6267\u884C\u547D\u4EE4:
+function formatCommandStarted(command, startedAtMs) {
+  return `🧠执行命令 (已运行 ${formatElapsedClock(startedAtMs)}):
 ${truncateWechatText(command, 600)}`;
 }
 function formatElapsedClock(startedAtMs) {
@@ -1515,13 +1515,13 @@ async function runCodexPrompt(params) {
             startedThreadId = event.thread_id;
           }
           if (event.type === "item.started" && event.item?.type === "command_execution" && typeof event.item.command === "string") {
-            queueProgressMessage(formatCommandStarted(event.item.command));
+            queueProgressMessage(formatCommandStarted(event.item.command, params.requestStartedAtMs));
           }
           if (event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
             const summary = event.item.text.trim();
             if (summary && !seenReasoningSummaries.has(summary)) {
               seenReasoningSummaries.add(summary);
-              queueProgressMessage(formatThinkingSummary(summary));
+              queueProgressMessage(formatThinkingSummary(summary, params.requestStartedAtMs));
             }
           }
           if (event.item && typeof event.item.text === "string" && (event.item.type === "agent_message" || event.item.type?.endsWith("_message") === true)) {

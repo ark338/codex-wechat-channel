@@ -81,6 +81,7 @@
 - Restored per-message unique `client_id` values while keeping `message_state=1/2` and the new diagnostics, because reusing a single `client_id` caused later progress/final messages to disappear in the real WeChat client
 - `command_execution` completion payloads are no longer forwarded to WeChat, removing the large `🧠命令完成` blocks while keeping command-start, summary, heartbeat, and final reply messages
 - `sendmessage` diagnostics now log outbound request metadata, full attempted text, and the raw API response body; HTTP-200 responses with non-zero `ret`/`errcode` are now treated as send failures instead of silent success
+- Thinking summaries and command-start progress messages now include the current elapsed runtime in `m:ss` format, matching the heartbeat-style timing context
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
