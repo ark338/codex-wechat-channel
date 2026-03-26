@@ -49,6 +49,7 @@ const LONG_POLL_TIMEOUT_MS = 35_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const BACKOFF_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
+const INITIAL_PROGRESS_NOTICE_MS = 10_000;
 const IDLE_PROGRESS_HEARTBEAT_MS = 60_000;
 const MAX_PROGRESS_MESSAGES_PER_TURN = 9;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -1157,8 +1158,8 @@ function helpText(): string {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, heartbeats and intermediate progress are forwarded to WeChat before the final answer.",
-    "If no visible progress arrives for 60 seconds, the controller sends a heartbeat and suggests -ka if the channel looks stale.",
+    "If -tg is on, the controller first sends a waiting notice after 10 seconds of silence, then heartbeats and intermediate progress before the final answer.",
+    "If no visible progress arrives for 10 seconds, the controller sends a waiting notice; after that, each additional 60 seconds of silence triggers a heartbeat and suggests -ka if the channel looks stale.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 喝水' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex.",
   ].join("\n");
@@ -1699,6 +1700,10 @@ function formatElapsedClock(startedAtMs: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+function formatInitialWaitingNotice(startedAtMs: number): string {
+  return `🧠处理中请等待... 已运行 ${formatElapsedClock(startedAtMs)}`;
+}
+
 function formatIdleHeartbeat(startedAtMs: number): string {
   return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}\n如通道看起来断开，可发送 -ka 激活通道。`;
 }
@@ -2127,15 +2132,33 @@ async function runCodexPrompt(params: {
     let progressDispatch = Promise.resolve();
     let stdoutDispatch = Promise.resolve();
     let pendingAgentProgressMessage: string | undefined;
+    let initialProgressNoticeTimer: ReturnType<typeof setTimeout> | undefined;
     let idleHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let forwardedProgressMessages = 0;
     let progressCollapsed = false;
+
+    const clearInitialProgressNotice = () => {
+      if (initialProgressNoticeTimer) {
+        clearTimeout(initialProgressNoticeTimer);
+        initialProgressNoticeTimer = undefined;
+      }
+    };
 
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
         clearTimeout(idleHeartbeatTimer);
         idleHeartbeatTimer = undefined;
       }
+    };
+
+    const scheduleInitialProgressNotice = () => {
+      if (!params.onProgressMessage) {
+        return;
+      }
+      clearInitialProgressNotice();
+      initialProgressNoticeTimer = setTimeout(() => {
+        queueProgressMessage(formatInitialWaitingNotice(params.requestStartedAtMs));
+      }, INITIAL_PROGRESS_NOTICE_MS);
     };
 
     const scheduleIdleHeartbeat = () => {
@@ -2154,6 +2177,7 @@ async function runCodexPrompt(params: {
         return;
       }
 
+      clearInitialProgressNotice();
       let outboundMessage = message.trim();
       let shouldScheduleHeartbeat = true;
       if (forwardedProgressMessages >= MAX_PROGRESS_MESSAGES_PER_TURN - 1) {
@@ -2179,6 +2203,7 @@ async function runCodexPrompt(params: {
         });
     };
 
+    scheduleInitialProgressNotice();
     scheduleIdleHeartbeat();
 
     const stdoutRl = readline.createInterface({
@@ -2249,6 +2274,7 @@ async function runCodexPrompt(params: {
     });
 
     child.on("error", (err) => {
+      clearInitialProgressNotice();
       clearIdleHeartbeat();
       rejected = true;
       if ("code" in err && err.code === "ENOENT") {
@@ -2263,6 +2289,7 @@ async function runCodexPrompt(params: {
     });
 
     child.on("close", (code) => {
+      clearInitialProgressNotice();
       clearIdleHeartbeat();
       void Promise.allSettled([stdoutClosed, stderrClosed, stdoutDispatch, progressDispatch]).then(
         () => {

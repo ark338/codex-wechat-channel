@@ -28,6 +28,7 @@ var LONG_POLL_TIMEOUT_MS = 35000;
 var MAX_CONSECUTIVE_FAILURES = 3;
 var BACKOFF_DELAY_MS = 30000;
 var RETRY_DELAY_MS = 2000;
+var INITIAL_PROGRESS_NOTICE_MS = 1e4;
 var IDLE_PROGRESS_HEARTBEAT_MS = 6e4;
 var MAX_PROGRESS_MESSAGES_PER_TURN = 9;
 var MAX_TIMER_DELAY_MS = 2147483647;
@@ -733,8 +734,8 @@ function helpText() {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, heartbeats and intermediate progress are forwarded to WeChat before the final answer.",
-    "Process messages are sent only when Codex emits intermediate agent_message events for that turn, plus heartbeats when the run stays quiet for too long.",
+    "If -tg is on, the controller first sends a waiting notice after 10 seconds of silence, then heartbeats and intermediate progress before the final answer.",
+    "Process messages are sent only when Codex emits intermediate agent_message events for that turn; after 10 seconds of silence the controller sends a waiting notice, then each additional 60 seconds of silence produces a heartbeat.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 \u559D\u6C34' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex."
   ].join(`
@@ -1164,6 +1165,9 @@ function formatElapsedClock(startedAtMs) {
   const seconds = elapsedSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+function formatInitialWaitingNotice(startedAtMs) {
+  return `🧠处理中请等待... 已运行 ${formatElapsedClock(startedAtMs)}`;
+}
 function formatIdleHeartbeat(startedAtMs) {
   return `🧠仍在处理中... 已运行 ${formatElapsedClock(startedAtMs)}\n如通道看起来断开，可发送 -ka 激活通道。`;
 }
@@ -1490,14 +1494,30 @@ async function runCodexPrompt(params) {
     let progressDispatch = Promise.resolve();
     let stdoutDispatch = Promise.resolve();
     let pendingAgentProgressMessage;
+    let initialProgressNoticeTimer;
     let idleHeartbeatTimer;
     let forwardedProgressMessages = 0;
     let progressCollapsed = false;
+    const clearInitialProgressNotice = () => {
+      if (initialProgressNoticeTimer) {
+        clearTimeout(initialProgressNoticeTimer);
+        initialProgressNoticeTimer = undefined;
+      }
+    };
     const clearIdleHeartbeat = () => {
       if (idleHeartbeatTimer) {
         clearTimeout(idleHeartbeatTimer);
         idleHeartbeatTimer = undefined;
       }
+    };
+    const scheduleInitialProgressNotice = () => {
+      if (!params.onProgressMessage) {
+        return;
+      }
+      clearInitialProgressNotice();
+      initialProgressNoticeTimer = setTimeout(() => {
+        queueProgressMessage(formatInitialWaitingNotice(params.requestStartedAtMs));
+      }, INITIAL_PROGRESS_NOTICE_MS);
     };
     const scheduleIdleHeartbeat = () => {
       if (!params.onProgressMessage) {
@@ -1513,6 +1533,7 @@ async function runCodexPrompt(params) {
       if (!params.onProgressMessage || !message.trim() || progressCollapsed) {
         return;
       }
+      clearInitialProgressNotice();
       let outboundMessage = message.trim();
       let shouldScheduleHeartbeat = true;
       if (forwardedProgressMessages >= MAX_PROGRESS_MESSAGES_PER_TURN - 1) {
@@ -1530,6 +1551,7 @@ async function runCodexPrompt(params) {
         logError(`[wechat-channel.ts][2026-03-23] Failed to forward progress update for ${params.senderId}: ${String(err)}`);
       });
     };
+    scheduleInitialProgressNotice();
     scheduleIdleHeartbeat();
     const stdoutRl = readline.createInterface({
       input: child.stdout,
@@ -1579,6 +1601,7 @@ async function runCodexPrompt(params) {
       }
     });
     child.on("error", (err) => {
+      clearInitialProgressNotice();
       clearIdleHeartbeat();
       rejected = true;
       if ("code" in err && err.code === "ENOENT") {
@@ -1588,6 +1611,7 @@ async function runCodexPrompt(params) {
       reject(err);
     });
     child.on("close", (code) => {
+      clearInitialProgressNotice();
       clearIdleHeartbeat();
       Promise.allSettled([stdoutClosed, stderrClosed, stdoutDispatch, progressDispatch]).then(() => {
         if (rejected) {

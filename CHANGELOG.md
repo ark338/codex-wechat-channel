@@ -90,6 +90,7 @@
 - Progress forwarding now collapses on the 9th intermediate message so the 10th slot is preserved for the final result
 - Synced `dist/wechat-channel.js` with the manual keepalive flow so progress forwarding no longer throws `ReferenceError: suppressProgressUpdates is not defined` at runtime
 - Updated the `-tg on` confirmation text so it no longer claims reasoning summaries are forwarded
+- Added a 10-second `🧠处理中请等待...` notice before longer-running turns so users see an early acknowledgement even before the 60-second heartbeat
 
 ### Follow-ups
 - Run a real WeChat client against `npx wechat-codex-channel start` and validate actual message routing and thread switching end-to-end.
