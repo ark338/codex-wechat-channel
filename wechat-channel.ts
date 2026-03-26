@@ -74,8 +74,6 @@ const CONTROLLER_COMMANDS = new Set([
   "-m",
   "-e",
   "-sb",
-  "-thinking",
-  "-tg",
   "-keepalive",
   "-ka",
   "-cfg",
@@ -207,7 +205,6 @@ interface ThreadRecord {
   model?: string;
   reasoningEffort?: ModelReasoningEffort;
   sandboxMode: SandboxMode;
-  thinkingEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -820,7 +817,6 @@ function formatThreadConfig(thread: ThreadRecord): string {
     `model=${thread.model ?? "(default)"}`,
     `effort=${thread.reasoningEffort ?? "(default)"}`,
     `sandbox=${thread.sandboxMode}`,
-    `thinking=${thread.thinkingEnabled ? "on" : "off"}`,
   ].join("\n");
 }
 
@@ -833,7 +829,6 @@ function normalizeThreadRecord(name: string, raw: Partial<ThreadRecord> | undefi
     model: typeof raw?.model === "string" && raw.model ? raw.model : undefined,
     reasoningEffort: normalizeReasoningEffort(raw?.reasoningEffort),
     sandboxMode: normalizeSandboxMode(raw?.sandboxMode) ?? "danger-full-access",
-    thinkingEnabled: raw?.thinkingEnabled === true,
     createdAt,
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : createdAt,
   };
@@ -994,7 +989,6 @@ function createThreadRecord(name: string, cwd: string): ThreadRecord {
     model: undefined,
     reasoningEffort: undefined,
     sandboxMode: "danger-full-access",
-    thinkingEnabled: false,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -1130,7 +1124,6 @@ function helpText(): string {
     "-m <model|default> (model) - set or clear the active thread default model",
     "-e <n|min|l|m|h|xh|default> (effort) - set or clear the active thread reasoning effort",
     "-sb <ro|ws|dfa> (sandbox) - set the active thread sandbox for future Codex runs",
-    "-tg <on|off> (thinking) - turn progress updates to WeChat on or off for the active thread",
     "-ka (keepalive) - silently refresh the WeChat channel context when the chat seems stale",
     "-cfg (config) - show the active thread execution config",
     "-rs (reset) - clear the Codex thread id for the active thread",
@@ -1146,7 +1139,6 @@ function helpText(): string {
     "-m gpt-5.4",
     "-e xh",
     "-sb ws",
-    "-tg on",
     "-cd ~/work/my-repo",
     "-rm 5m 喝水",
     "-rl",
@@ -1158,7 +1150,7 @@ function helpText(): string {
     "",
     "Any normal text message is sent to the active Codex thread using the current model/effort/sandbox settings.",
     "Incoming WeChat images are attached to Codex as --image inputs for that turn.",
-    "If -tg is on, the controller first sends a waiting notice after 10 seconds of silence, then heartbeats and intermediate progress before the final answer.",
+    "The controller first sends a waiting notice after 10 seconds of silence, then heartbeats and intermediate progress before the final answer.",
     "If no visible progress arrives for 10 seconds, the controller sends a waiting notice; after that, each additional 60 seconds of silence triggers a heartbeat and suggests -ka if the channel looks stale.",
     "Reminder delays default to minutes when you send a bare number, so '-rm 5 喝水' means 5 minutes.",
     "Messages starting with '/' are no longer intercepted by this controller and are passed through to Codex.",
@@ -1286,7 +1278,6 @@ function attachCodexThreadToSender(
     model: currentThread.model,
     reasoningEffort: currentThread.reasoningEffort,
     sandboxMode: currentThread.sandboxMode,
-    thinkingEnabled: currentThread.thinkingEnabled,
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };
@@ -1403,27 +1394,6 @@ function setThreadSandboxMode(senderState: SenderState, sandboxArg: string): str
   return [
     `Set sandbox for thread "${thread.name}" to ${normalized}.`,
     "This affects future Codex runs from WeChat.",
-  ].join("\n");
-}
-
-function setThreadThinkingMode(senderState: SenderState, toggleArg: string): string {
-  const thread = getActiveThread(senderState);
-  const normalized = normalizeBooleanSwitch(toggleArg);
-  if (normalized === undefined) {
-    return "Usage: -tg <on|off>";
-  }
-
-  thread.thinkingEnabled = normalized;
-  thread.updatedAt = nowIso();
-  senderState.updatedAt = nowIso();
-  log(
-    `[wechat-channel.ts][2026-03-23] Updated thinking/progress forwarding for thread "${thread.name}" to ${normalized ? "on" : "off"}`,
-  );
-  return [
-    `Set thinking/progress updates for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
-    normalized
-      ? "Heartbeats and intermediate progress will be forwarded to WeChat before the final answer."
-      : "Only the final answer will be sent to WeChat.",
   ].join("\n");
 }
 
@@ -1587,7 +1557,6 @@ function buildThreadInfo(senderState: SenderState): string {
     `next_model=${thread.model ?? "(default)"}`,
     `next_effort=${thread.reasoningEffort ?? "(default)"}`,
     `next_sandbox=${thread.sandboxMode}`,
-    `thinking=${thread.thinkingEnabled ? "on" : "off"}`,
   ];
 
   if (!thread.threadId) {
@@ -1653,28 +1622,6 @@ function buildThreadInfo(senderState: SenderState): string {
     "approval_note=live approve/reject during a running Codex exec is not supported by this bridge; use -sb to pre-set the sandbox",
   );
   return lines.join("\n");
-}
-
-function normalizeBooleanSwitch(input: string): boolean | undefined {
-  const normalized = normalizeSmartQuotes(input).trim().toLowerCase();
-  switch (normalized) {
-    case "on":
-    case "1":
-    case "true":
-    case "yes":
-    case "enable":
-    case "enabled":
-      return true;
-    case "off":
-    case "0":
-    case "false":
-    case "no":
-    case "disable":
-    case "disabled":
-      return false;
-    default:
-      return undefined;
-  }
 }
 
 function truncateWechatText(text: string, maxLength = 1200): string {
@@ -2759,9 +2706,6 @@ async function handleCommand(params: {
       return setThreadReasoningEffort(params.senderState, argText);
     case "-sb":
       return setThreadSandboxMode(params.senderState, argText);
-    case "-thinking":
-    case "-tg":
-      return setThreadThinkingMode(params.senderState, argText);
     case "-keepalive":
     case "-ka":
       return SILENT_COMMAND_RESPONSE;
@@ -2850,7 +2794,7 @@ async function handleUserMessage(params: {
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
     onProgressMessage:
-      thread.thinkingEnabled && params.contextToken
+      params.contextToken
         ? async (message: string) => {
             log(
               `[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`,

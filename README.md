@@ -132,7 +132,6 @@ npx wechat-codex-channel start
 - `-m gpt-5.4`：`model`，设置模型
 - `-e xh`：`effort`，设置 reasoning effort 为 `xhigh`
 - `-sb ws`：`sandbox`，把后续执行限制在 `workspace-write`
-- `-tg on`：`thinking`，打开中间进度转发
 - 最后一条普通文本：真正发给 Codex
 
 图片输入补充：
@@ -187,8 +186,7 @@ npx wechat-codex-channel start
   - `ro` = `read-only`
   - `ws` = `workspace-write`
   - `dfa` = `danger-full-access`
-- `-tg <on|off>` (`thinking`)
-  - 打开或关闭当前 thread 的中间进度转发
+- 中间进度转发（默认开启）
   - 可能转发的内容包括：10 秒等待提示、任务中的中间过程播报，以及 60 秒静默后的心跳
   - 如果 10 秒内没有新的可见进度，控制器会先发一条“处理中请等待”；之后每额外 60 秒静默会补一条带本轮真实累计运行时长的心跳，并提示发送 `-ka` 激活通道
   - `-ka` 是静默保活命令，只刷新微信侧通信链路，不会返回任何消息
@@ -297,10 +295,9 @@ codex exec -s <sandbox> --json -C <cwd> resume <thread_id> <prompt>
 这意味着：
 
 - `-m`、`-e`、`-sb` 是**线程级持久设置**
-- `-tg` 也是**线程级持久设置**
 - 不是只对下一条消息生效
 
-如果 `-tg on`，控制器会在最终答案之前，把 `codex exec --json` 返回的中间事件发到微信。
+控制器默认会在最终答案之前，把 `codex exec --json` 返回的中间事件发到微信。
 
 当前会转发的主要类型是：
 
