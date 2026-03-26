@@ -26,7 +26,7 @@
 - 让一个微信用户维护多个本地 thread
 - 切换到已有的 Codex 全局 thread
 - 给不同 thread 配置不同的 `cwd / model / effort / sandbox`
-- 按 thread 决定是否把 Codex 的 reasoning summary 和执行过程发到微信
+- 按 thread 决定是否把 Codex 的中间进度和心跳提示发到微信
 - 查看当前 thread 的本地运行信息、累计用量和限额快照
 
 它**不**是 Codex App 的完整 UI 复刻，没有图形化 diff、文件树、审批按钮或多标签页面。

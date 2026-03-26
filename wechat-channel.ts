@@ -1421,7 +1421,7 @@ function setThreadThinkingMode(senderState: SenderState, toggleArg: string): str
   return [
     `Set thinking/progress updates for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
     normalized
-      ? "Reasoning summaries and execution progress will be forwarded to WeChat before the final answer."
+      ? "Heartbeats and intermediate progress will be forwarded to WeChat before the final answer."
       : "Only the final answer will be sent to WeChat.",
   ].join("\n");
 }

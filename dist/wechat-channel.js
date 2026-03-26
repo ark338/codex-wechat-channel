@@ -950,7 +950,7 @@ function setThreadThinkingMode(senderState, toggleArg) {
   log(`[wechat-channel.ts][2026-03-23] Updated thinking/progress forwarding for thread "${thread.name}" to ${normalized ? "on" : "off"}`);
   return [
     `Set thinking/progress updates for thread "${thread.name}" to ${normalized ? "on" : "off"}.`,
-    normalized ? "Reasoning summaries and execution progress will be forwarded to WeChat before the final answer." : "Only the final answer will be sent to WeChat."
+    normalized ? "Heartbeats and intermediate progress will be forwarded to WeChat before the final answer." : "Only the final answer will be sent to WeChat."
   ].join(`
 `);
 }
@@ -2036,21 +2036,9 @@ async function handleUserMessage(params) {
     reasoningEffort: thread.reasoningEffort,
     sandboxMode: thread.sandboxMode,
     onProgressMessage: thread.thinkingEnabled && params.contextToken ? async (message) => {
-      if (suppressProgressUpdates) {
-        return;
-      }
       log(`[wechat-channel.ts][2026-03-23] Forwarding progress update to ${params.senderId}`);
-      try {
-        await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
-      } catch (error) {
-        if (isRetMinusTwoSendError(error)) {
-          suppressProgressUpdates = true;
-          logError(`[wechat-channel.ts][2026-03-23] Disabling further progress updates for ${params.senderId} after sendmessage ret=-2. Final reply will still be attempted.`);
-          return;
-        }
-        throw error;
-      }
-    } : undefined
+      await sendTextMessage(params.account.baseUrl, params.account.token, params.senderId, message, params.contextToken, MSG_STATE_RUNNING);
+    } : void 0
   });
   if (run.threadId && run.threadId !== thread.threadId) {
     thread.threadId = run.threadId;
